@@ -1,20 +1,24 @@
-/* Beauty by Limor — PWA front end (no build step, plain JavaScript) */
+/* Beauty by Limor — PWA front end (no build step, plain JavaScript)
+ *
+ * Speed design: screens NEVER wait for Google.
+ *  - All lists live on the phone (memory + localStorage) and render instantly.
+ *  - One background "sync" call refreshes everything after changes / when the app opens.
+ *  - Saves update the screen immediately and are sent to Google in a background queue,
+ *    in order. If a save fails, the app shows an error and reloads the real data.
+ */
 (function () {
   'use strict';
 
   const API_URL = (window.APP_CONFIG || {}).API_URL;
   const KEY_STORAGE = 'bbl.key';
-  const CACHE_PREFIX = 'bbl.cache.';
+  const DATA_STORAGE = 'bbl.data.v2';
+  const STALE_MS = 60 * 1000; // re-sync in the background if data is older than this when switching tabs
+  const UNPAID_FROM_ROW = 1856; // keep in sync with Code.gs
 
   const $view = document.getElementById('view');
   const $modalRoot = document.getElementById('modalRoot');
   const $toast = document.getElementById('toast');
   const $refresh = document.getElementById('refreshBtn');
-
-  const state = {
-    ref: null,      // bootstrap data: prices, products, methods, user
-    route: null
-  };
 
   // ───────────── storage (wrapped: storage can fail in private mode) ─────────────
   const store = {
@@ -22,6 +26,11 @@
     set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) { /* ignore */ } },
     del(k) { try { localStorage.removeItem(k); } catch (e) { /* ignore */ } }
   };
+
+  // data = { ref, today, unpaid, syncedAt }
+  let data = store.get(DATA_STORAGE);
+  const state = { route: null, form: null };
+  const persist = () => store.set(DATA_STORAGE, data);
 
   // ───────────── API ─────────────
   async function api(action, payload) {
@@ -61,21 +70,19 @@
     const d = new Date();
     return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
   };
+  const tempId = (prefix) => prefix + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
 
   function toast(msg, isError) {
     $toast.textContent = msg;
     $toast.className = 'toast show' + (isError ? ' error' : '');
     clearTimeout(toast.t);
-    toast.t = setTimeout(() => { $toast.className = 'toast' + (isError ? ' error' : ''); }, isError ? 4000 : 2200);
+    toast.t = setTimeout(() => { $toast.className = 'toast' + (isError ? ' error' : ''); }, isError ? 4500 : 1800);
   }
 
-  function setRefreshing(on) { $refresh.classList.toggle('spinning', !!on); }
-
-  // ───────────── cost calculation (same formula as AppSheet / Code.gs) ─────────────
+  // ───────────── calculations (same formulas as AppSheet / Code.gs) ─────────────
   function calcCost(v) {
-    const prices = state.ref.prices, products = state.ref.products;
     const priceOf = {};
-    prices.forEach((p) => { priceOf[p.service] = p.price; });
+    data.ref.prices.forEach((p) => { priceOf[p.service] = p.price; });
     let total = 0;
     v.services.forEach((s) => { if (s !== 'Fix' && priceOf[s] !== undefined) total += priceOf[s]; });
     if (v.services.includes('Fix')) total += (Number(v.fixes) || 0) * (priceOf.Fix || 0);
@@ -84,10 +91,137 @@
     if (v.services.length) total -= Number(v.discount) || 0;
     if (v.services.includes('Products')) {
       const pp = {};
-      products.forEach((p) => { pp[p.name] = p.price; });
+      data.ref.products.forEach((p) => { pp[p.name] = p.price; });
       v.products.forEach((n) => { total += pp[n] || 0; });
     }
     return total;
+  }
+
+  /**
+   * Recomputes totals / status of a visit (in place). The cost itself is only
+   * recalculated when the visit is saved (recalcCost), like AppSheet — so an old
+   * visit keeps its stored cost even if prices changed since.
+   */
+  function finishVisit(v, recalcCost) {
+    if (recalcCost) {
+      v.costBlank = v.services.length === 0;
+      v.cost = v.costBlank ? 0 : calcCost(v);
+    }
+    v.totalPaid = v.payments.reduce((t, p) => t + (Number(p.amount) || 0), 0);
+    v.balance = v.cost - v.totalPaid;
+    v.status = (!v.costBlank && v.totalPaid > 0 && v.balance <= 0) ? 'Paid'
+      : v.totalPaid > 0 ? 'Partial' : (v.paid ? 'Paid' : 'Unpaid');
+    return v;
+  }
+
+  // ───────────── local lists ─────────────
+  function findLocal(id) {
+    const all = (data.today ? data.today.visits : []).concat(data.unpaid ? data.unpaid.visits : []);
+    return all.find((v) => v.id === id) || null;
+  }
+
+  /** Put a visit into the right local lists (or take it out), then recompute today's summary. */
+  function upsertLocal(v, oldId) {
+    const today = localToday();
+    const key = oldId || v.id;
+    const strip = (list) => list.filter((x) => x.id !== key && x.id !== v.id);
+    if (data.today) {
+      data.today.visits = strip(data.today.visits);
+      if (v.name && v.date === today) data.today.visits.push(v);
+      data.today.visits.sort((a, b) => (a.rowNumber || 1e9) - (b.rowNumber || 1e9));
+      data.today.summary = { total: data.today.visits.reduce((s, x) => s + x.cost, 0), count: data.today.visits.length };
+    }
+    if (data.unpaid) {
+      data.unpaid.visits = strip(data.unpaid.visits);
+      if (v.name && v.status !== 'Paid' && v.cost > 0 && (!v.rowNumber || v.rowNumber >= UNPAID_FROM_ROW)) data.unpaid.visits.push(v);
+      data.unpaid.visits.sort((a, b) => a.date < b.date ? -1 : a.date > b.date ? 1 : (a.rowNumber || 1e9) - (b.rowNumber || 1e9));
+    }
+    persist();
+  }
+
+  function removeLocal(id) {
+    if (data.today) {
+      data.today.visits = data.today.visits.filter((x) => x.id !== id);
+      data.today.summary = { total: data.today.visits.reduce((s, x) => s + x.cost, 0), count: data.today.visits.length };
+    }
+    if (data.unpaid) data.unpaid.visits = data.unpaid.visits.filter((x) => x.id !== id);
+    persist();
+  }
+
+  function adjustStockLocal(oldList, newList) {
+    data.ref.products.forEach((p) => {
+      if (newList.includes(p.name) && !oldList.includes(p.name)) p.quantity -= 1;
+      if (oldList.includes(p.name) && !newList.includes(p.name)) p.quantity += 1;
+    });
+    persist();
+  }
+
+  // ───────────── background save queue ─────────────
+  const queue = [];
+  const idMap = {}; // temporary id → real id from Google
+  const realId = (id) => idMap[id] || id;
+  let queueRunning = false;
+
+  function setBusy() {
+    $refresh.classList.toggle('spinning', queueRunning || syncing);
+  }
+
+  function enqueue(op) {
+    queue.push(op);
+    runQueue();
+  }
+
+  async function runQueue() {
+    if (queueRunning) return;
+    queueRunning = true; setBusy();
+    while (queue.length) {
+      const op = queue[0];
+      try {
+        const result = await api(op.action, op.payload());
+        queue.shift();
+        if (op.onOk) op.onOk(result, queue.some((q) => q.visitKey && q.visitKey === op.visitKey));
+      } catch (e) {
+        queue.length = 0;
+        toast('Not saved: ' + e.message, true);
+        break;
+      }
+    }
+    queueRunning = false; setBusy();
+    scheduleSync(300);
+  }
+
+  // ───────────── sync ─────────────
+  let syncing = false, syncTimer = null;
+
+  function scheduleSync(ms) {
+    clearTimeout(syncTimer);
+    syncTimer = setTimeout(sync, ms || 0);
+  }
+
+  async function sync() {
+    if (queueRunning || syncing) { if (!syncing) scheduleSync(500); return; }
+    syncing = true; setBusy();
+    try {
+      const d = await api('sync');
+      if (queueRunning || queue.length) return; // newer local changes on the way; try again after them
+      data = { ref: d.ref, today: d.today, unpaid: d.unpaid, syncedAt: Date.now() };
+      persist();
+      // refresh the visible list (never a form, so typed text is never lost)
+      if (!$modalRoot.children.length) {
+        if (state.route === 'today') renderToday();
+        else if (state.route === 'unpaid') renderUnpaid();
+        else if (state.route === 'prices') renderPrices();
+      }
+    } catch (e) {
+      if (state.route !== 'login') toast(e.message, true);
+    } finally {
+      syncing = false; setBusy();
+    }
+  }
+
+  function applyToOpenForm(sv, visitKey) {
+    if (state.form && realId(state.form.visitKey) === realId(visitKey)) state.form.apply(sv, visitKey);
+    else upsertLocal(sv, visitKey);
   }
 
   // ───────────── modal helpers ─────────────
@@ -119,11 +253,13 @@
   // ───────────── login ─────────────
   function logout() {
     store.del(KEY_STORAGE);
-    state.ref = null;
+    store.del(DATA_STORAGE);
+    data = null;
     renderLogin();
   }
 
   function renderLogin(message) {
+    state.route = 'login';
     document.body.classList.add('login-open');
     $view.innerHTML =
       '<div class="login">' +
@@ -142,10 +278,11 @@
       btn.disabled = true; btn.textContent = 'Checking…';
       store.set(KEY_STORAGE, key);
       try {
-        await loadRef();
+        const d = await api('sync');
+        data = { ref: d.ref, today: d.today, unpaid: d.unpaid, syncedAt: Date.now() };
+        persist();
         document.body.classList.remove('login-open');
-        location.hash = '#today';
-        route();
+        if (location.hash === '#today') route(); else location.hash = '#today';
       } catch (e) {
         store.del(KEY_STORAGE);
         renderLogin(e.message);
@@ -155,14 +292,7 @@
     input.onkeydown = (e) => { if (e.key === 'Enter') go(); };
   }
 
-  async function loadRef() {
-    const ref = await api('bootstrap');
-    state.ref = ref;
-    store.set(CACHE_PREFIX + 'ref', ref);
-    return ref;
-  }
-
-  // ───────────── list screens ─────────────
+  // ───────────── list screens (all render synchronously from local data) ─────────────
   function cardHtml(v, amountField) {
     const amount = amountField === 'balance' ? v.balance : v.cost;
     const showAmount = !(amountField === 'cost' && v.costBlank);
@@ -189,63 +319,53 @@
     return s + '</div>';
   }
 
-  async function renderToday() {
-    const cached = store.get(CACHE_PREFIX + 'today');
-    const draw = (d) => {
-      const list = d.visits.length
-        ? '<div class="cards">' + d.visits.map((v) => cardHtml(v, 'cost')).join('') + '</div>'
-        : '<div class="empty"><div class="big">🌿</div>No clients for today yet.</div>';
-      $view.innerHTML =
-        '<div class="summary"><div class="label">' + esc(dmy(d.date)) + '</div>' +
-        '<div class="value">Today: ' + money(d.summary.total) + ' · ' + d.summary.count + ' clients</div></div>' +
-        list +
-        '<button class="fab" id="addClient"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>Add client</button>';
-      bindCards('today');
-      document.getElementById('addClient').onclick = () => { location.hash = '#new'; };
-    };
-    if (cached && cached.date === localToday()) draw(cached); else $view.innerHTML = skeleton(4);
-    const d = await api('today');
-    store.set(CACHE_PREFIX + 'today', d);
-    if (state.route === 'today') draw(d);
+  function renderToday() {
+    const d = data.today;
+    if (!d || d.date !== localToday()) {
+      // new day: yesterday's list is no use; wait for the sync that is already running
+      $view.innerHTML = skeleton(4);
+      scheduleSync(0);
+      return;
+    }
+    const list = d.visits.length
+      ? '<div class="cards">' + d.visits.map((v) => cardHtml(v, 'cost')).join('') + '</div>'
+      : '<div class="empty"><div class="big">🌿</div>No clients for today yet.</div>';
+    $view.innerHTML =
+      '<div class="summary"><div class="label">' + esc(dmy(d.date)) + '</div>' +
+      '<div class="value">Today: ' + money(d.summary.total) + ' · ' + d.summary.count + ' clients</div></div>' +
+      list +
+      '<button class="fab" id="addClient"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>Add client</button>';
+    bindCards('today');
+    document.getElementById('addClient').onclick = () => { location.hash = '#new'; };
   }
 
-  async function renderUnpaid() {
-    const cached = store.get(CACHE_PREFIX + 'unpaid');
-    const draw = (d) => {
-      const month = monthName(localToday());
-      const owed = d.visits.reduce((s, v) => s + v.balance, 0);
-      $view.innerHTML =
-        '<div class="summary"><div class="label">This month</div>' +
-        '<div class="value">' + esc(month) + ': ' + money(d.month.total) + ' · ' + d.month.count + ' clients</div></div>' +
-        (d.visits.length
-          ? '<div class="section-title">' + d.visits.length + ' unpaid · ' + money(owed) + ' to collect</div>' +
-            '<div class="cards">' + d.visits.map((v) => cardHtml(v, 'balance')).join('') + '</div>'
-          : '<div class="empty"><div class="big">✨</div>Everything is paid.</div>');
-      bindCards('unpaid');
-    };
-    if (cached) draw(cached); else $view.innerHTML = skeleton(5);
-    const d = await api('unpaid');
-    store.set(CACHE_PREFIX + 'unpaid', d);
-    if (state.route === 'unpaid') draw(d);
+  function renderUnpaid() {
+    const d = data.unpaid;
+    if (!d) { $view.innerHTML = skeleton(5); scheduleSync(0); return; }
+    const owed = d.visits.reduce((s, v) => s + v.balance, 0);
+    $view.innerHTML =
+      '<div class="summary"><div class="label">This month</div>' +
+      '<div class="value">' + esc(monthName(localToday())) + ': ' + money(d.month.total) + ' · ' + d.month.count + ' clients</div></div>' +
+      (d.visits.length
+        ? '<div class="section-title">' + d.visits.length + ' unpaid · ' + money(owed) + ' to collect</div>' +
+          '<div class="cards">' + d.visits.map((v) => cardHtml(v, 'balance')).join('') + '</div>'
+        : '<div class="empty"><div class="big">✨</div>Everything is paid.</div>');
+    bindCards('unpaid');
   }
 
   function renderPrices() {
-    const draw = () => {
-      $view.innerHTML =
-        '<div class="group">' +
-        state.ref.prices.map((p) =>
-          '<button class="pay-item" data-service="' + esc(p.service) + '"><span class="m">' + esc(p.service) + '</span><span>' + money(p.price) + '</span></button>'
-        ).join('') +
-        '</div>' +
-        '<button class="btn secondary" id="addPrice">+ Add service</button>' +
-        '<p class="hint">A price of 0 means there is no fixed price (for example Products or Tip).</p>';
-      $view.querySelectorAll('[data-service]').forEach((b) => {
-        b.onclick = () => editPrice(state.ref.prices.find((p) => p.service === b.dataset.service));
-      });
-      document.getElementById('addPrice').onclick = () => editPrice(null);
-    };
-    draw();
-    renderPrices.redraw = draw;
+    $view.innerHTML =
+      '<div class="group">' +
+      data.ref.prices.map((p) =>
+        '<button class="pay-item" data-service="' + esc(p.service) + '"><span class="m">' + esc(p.service) + '</span><span>' + money(p.price) + '</span></button>'
+      ).join('') +
+      '</div>' +
+      '<button class="btn secondary" id="addPrice">+ Add service</button>' +
+      '<p class="hint">A price of 0 means there is no fixed price (for example Products or Tip).</p>';
+    $view.querySelectorAll('[data-service]').forEach((b) => {
+      b.onclick = () => editPrice(data.ref.prices.find((p) => p.service === b.dataset.service));
+    });
+    document.getElementById('addPrice').onclick = () => editPrice(null);
   }
 
   function editPrice(p) {
@@ -259,59 +379,65 @@
       '<button class="btn secondary" id="pCancel">Cancel</button></div>',
       (el, close) => {
         el.querySelector('#pCancel').onclick = close;
-        el.querySelector('#pSave').onclick = async (e) => {
-          e.target.disabled = true;
-          try {
-            const prices = await api('savePrice', {
-              price: { service: el.querySelector('#pName').value, price: el.querySelector('#pPrice').value },
-              originalService: p ? p.service : null
-            });
-            state.ref.prices = prices; store.set(CACHE_PREFIX + 'ref', state.ref);
-            close(); toast('Saved'); renderPrices.redraw && renderPrices.redraw();
-          } catch (err) { e.target.disabled = false; toast(err.message, true); }
+        el.querySelector('#pSave').onclick = () => {
+          const service = el.querySelector('#pName').value.trim();
+          const price = Number(el.querySelector('#pPrice').value) || 0;
+          if (!service) { toast('Service name is required', true); return; }
+          if ((!p || p.service !== service) && data.ref.prices.some((x) => x.service === service)) { toast('A service with this name already exists', true); return; }
+          const original = p ? p.originalService || null : null;
+          if (p) { p.service = service; p.price = price; delete p.originalService; } else data.ref.prices.push({ service, price });
+          persist(); close(); renderPrices();
+          enqueue({ action: 'savePrice', payload: () => ({ price: { service, price }, originalService: original }) });
         };
-        if (p) el.querySelector('#pDelete').onclick = async () => {
-          if (!(await confirmSheet('Delete "' + p.service + '"?', 'It will no longer be available for new visits.', 'Delete', true))) return;
-          try {
-            state.ref.prices = await api('deletePrice', { service: p.service });
-            store.set(CACHE_PREFIX + 'ref', state.ref);
-            close(); toast('Deleted'); renderPrices.redraw && renderPrices.redraw();
-          } catch (err) { toast(err.message, true); }
-        };
+        if (p) {
+          p.originalService = p.service;
+          el.querySelector('#pDelete').onclick = async () => {
+            if (!(await confirmSheet('Delete "' + p.service + '"?', 'It will no longer be available for new visits.', 'Delete', true))) return;
+            data.ref.prices = data.ref.prices.filter((x) => x !== p);
+            persist(); close(); renderPrices();
+            enqueue({ action: 'deletePrice', payload: () => ({ service: p.originalService }) });
+          };
+        }
       }
     );
   }
 
   // ───────────── visit form ─────────────
-  async function renderVisit(id, from) {
+  function blankVisit() {
+    return {
+      id: tempId('tmp-'), isNew: true, name: '', date: localToday(), cost: 0, costBlank: true,
+      services: [], products: [], designFee: 0, discount: 0, tip: 0, fixes: 1, notes: '',
+      paid: false, payments: [], totalPaid: 0, balance: 0, status: 'Unpaid'
+    };
+  }
+
+  function renderVisit(id, from) {
     document.body.classList.add('form-open');
+    if (!id) { drawVisitForm(blankVisit(), 'today'); return; }
+    const local = findLocal(realId(id));
+    if (local) { drawVisitForm(JSON.parse(JSON.stringify(local)), from); return; }
+    // not in the local lists (e.g. an old link): load it
     $view.innerHTML = skeleton(3);
-    let visit;
-    try {
-      visit = id ? await api('visit', { id }) : await api('newVisit');
-    } catch (e) {
-      $view.innerHTML = '<div class="empty">' + esc(e.message) + '</div>';
-      return;
-    }
-    drawVisitForm(visit, from);
+    api('visit', { id: realId(id) })
+      .then((v) => { if (state.route === 'visit') drawVisitForm(v, from); })
+      .catch((e) => { $view.innerHTML = '<div class="empty">' + esc(e.message) + '</div>'; });
   }
 
   function drawVisitForm(visit, from) {
     const backTo = from || 'today';
     const draft = {
-      id: visit.id, isNew: !!visit.isNew, name: visit.name, date: visit.date,
+      name: visit.name, date: visit.date,
       services: visit.services.slice(), products: visit.products.slice(),
       designFee: visit.designFee, tip: visit.tip, fixes: visit.fixes === '' ? 1 : visit.fixes,
       discount: visit.discount, notes: visit.notes
     };
-    const saved = !visit.isNew;
-    const services = state.ref.prices.map((p) => p.service);
-    // keep any service the visit has even if it was removed from the price list
+    const isNew = !!visit.isNew;
+    const services = data.ref.prices.map((p) => p.service);
     draft.services.forEach((s) => { if (!services.includes(s)) services.push(s); });
 
     $view.innerHTML =
       '<div class="form-header"><button class="icon-btn" id="back" aria-label="Back"><svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 18l-6-6 6-6"/></svg></button>' +
-      '<h1>' + (saved ? 'Edit visit' : 'New client') + '</h1></div>' +
+      '<h1>' + (isNew ? 'New client' : 'Edit visit') + '</h1></div>' +
 
       '<div class="group">' +
       '<div class="field"><label for="fName">Name</label><input type="text" id="fName" dir="auto" value="' + esc(draft.name) + '" placeholder="Client name"></div>' +
@@ -333,7 +459,7 @@
       '<div class="section-title">Payments</div>' +
       '<div class="group" id="payGroup"></div>' +
 
-      (saved
+      (!isNew
         ? '<div class="section-title">Remove</div><div class="stack">' +
           '<button class="btn danger" id="removeClient">Remove client (empty this row)</button>' +
           '<button class="btn secondary" id="deleteVisit" style="color:var(--red)">Delete row permanently</button></div>'
@@ -343,12 +469,11 @@
       '<button class="btn" id="saveBtn">Save</button></div></div>';
 
     const $ = (sel) => $view.querySelector(sel);
-
-    function show(el, on) { el.classList.toggle('hidden', !on); }
+    const show = (el, on) => el.classList.toggle('hidden', !on);
 
     function drawProducts() {
       const q = $('#fProdSearch').value.trim().toLowerCase();
-      const list = state.ref.products
+      const list = data.ref.products
         .filter((p) => !q || p.name.toLowerCase().includes(q) || (p.english || '').toLowerCase().includes(q) || draft.products.includes(p.name));
       $('#fProducts').innerHTML = list.map((p) => {
         const on = draft.products.includes(p.name);
@@ -382,21 +507,21 @@
       show($('#wFixes'), s.includes('Fix'));
       show($('#wTip'), s.includes('Tip'));
       show($('#wDiscount'), s.length > 0);
-      const cost = calcCost(draft);
-      $('#liveCost').textContent = s.length ? money(cost) : '—';
-      drawPayments(cost);
+      $('#liveCost').textContent = s.length ? money(calcCost(draft)) : '—';
+      drawPayments();
     }
 
-    function drawPayments(cost) {
+    // cost to use for the balance: live (unsaved edits) or the stored cost (unchanged visit)
+    function currentCost() {
+      if (isNew || dirty()) return draft.services.length ? calcCost(draft) : 0;
+      return visit.cost;
+    }
+
+    function drawPayments() {
       const g = $('#payGroup');
-      if (!saved) {
-        g.innerHTML = '<div class="hint">Save the client first, then you can add payments.</div>';
-        return;
-      }
-      const totalPaid = visit.payments.reduce((t, p) => t + p.amount, 0);
-      const balance = (draft.services.length ? cost : 0) - totalPaid;
-      const status = (draft.services.length && totalPaid > 0 && balance <= 0) ? 'Paid'
-        : totalPaid > 0 ? 'Partial' : (visit.paid ? 'Paid' : 'Unpaid');
+      const preview = finishVisit(Object.assign({}, visit, {
+        cost: currentCost(), costBlank: draft.services.length === 0, payments: visit.payments
+      }));
       g.innerHTML =
         '<div class="pay-list">' +
         (visit.payments.length
@@ -405,30 +530,84 @@
             ).join('')
           : '<div class="hint">No payments yet.</div>') +
         '</div>' +
-        '<div class="totals"><span class="muted">Total paid</span><span>' + money(totalPaid) + '</span>' +
-        '<span class="muted">Balance</span><span class="big ' + (balance > 0 ? 'partial' : 'paid') + '">' + money(balance) + '</span>' +
-        '<span class="muted">Status</span><span><span class="pill ' + statusClass(status) + '">' + status + '</span></span></div>' +
+        '<div class="totals"><span class="muted">Total paid</span><span>' + money(preview.totalPaid) + '</span>' +
+        '<span class="muted">Balance</span><span class="big ' + (preview.balance > 0 ? 'partial' : 'paid') + '">' + money(preview.balance) + '</span>' +
+        '<span class="muted">Status</span><span><span class="pill ' + statusClass(preview.status) + '">' + preview.status + '</span></span></div>' +
         '<div style="padding-bottom:12px"><button class="btn secondary" id="addPay">+ Add payment</button></div>';
       g.querySelectorAll('[data-pid]').forEach((b) => {
         b.onclick = () => paymentSheet(visit.payments.find((p) => p.id === b.dataset.pid));
       });
       g.querySelector('#addPay').onclick = () => {
-        if (dirty()) { toast('Save your changes first', true); return; }
-        paymentSheet(null, Math.max(balance, 0));
+        if (!validate()) return;
+        paymentSheet(null, Math.max(preview.balance, 0));
       };
     }
 
-    let initial = null; // set after the first render, so number/text differences don't count as changes
+    let initial = null;
     const dirty = () => { readInputs(); return initial !== null && JSON.stringify(draft) !== initial; };
 
+    function validate() {
+      readInputs();
+      if (!draft.name.trim()) { toast('Please enter a name', true); $('#fName').focus(); return false; }
+      if (draft.services.includes('Design') && draft.designFee === '') { toast('Design fee is required', true); return false; }
+      return true;
+    }
+
+    /**
+     * Saves the visit as it is on screen: updates the phone's lists right away and
+     * queues the save for Google. Returns the updated visit (does not leave the screen).
+     */
+    function commitVisit() {
+      readInputs();
+      const s = draft.services;
+      const oldProducts = isNew ? [] : visit.products;
+      const updated = finishVisit(Object.assign({}, visit, {
+        name: draft.name.trim(), date: draft.date || localToday(),
+        services: s.slice(),
+        products: s.includes('Products') ? draft.products.slice() : [],
+        designFee: s.includes('Design') ? Number(draft.designFee) || 0 : 0,
+        tip: s.includes('Tip') ? Number(draft.tip) || 0 : 0,
+        fixes: s.includes('Fix') ? (Number(draft.fixes) || 1) : '',
+        discount: s.length ? Number(draft.discount) || 0 : 0,
+        notes: draft.notes, isNew: false,
+        payments: visit.payments.slice()
+      }), true);
+      adjustStockLocal(oldProducts, updated.products);
+      upsertLocal(updated);
+      const visitKey = updated.id;
+      const wasNew = isNew;
+      const payload = Object.assign({}, draft, { isNew: wasNew, products: updated.products });
+      enqueue({
+        action: 'saveVisit', visitKey,
+        payload: () => ({ visit: Object.assign({}, payload, { id: wasNew ? '' : realId(visitKey) }) }),
+        onOk: (sv, morePending) => {
+          if (wasNew) {
+            idMap[visitKey] = sv.id;
+            // if this visit is open on screen, quietly switch the address to the real id
+            if (location.hash.indexOf('#visit/' + encodeURIComponent(visitKey)) === 0) {
+              history.replaceState(null, '', '#visit/' + encodeURIComponent(sv.id) + '?from=' + backTo);
+            }
+          }
+          if (!morePending) applyToOpenForm(sv, visitKey);
+        }
+      });
+      return updated;
+    }
+
+    /** After saving visit + payment together, show the saved form (instant, no reload). */
+    function showSaved(v) {
+      history.replaceState(null, '', '#visit/' + encodeURIComponent(v.id) + '?from=' + backTo);
+      drawVisitForm(v, backTo);
+    }
+
     function paymentSheet(p, suggested) {
-      const methods = state.ref.methods;
       let method = p ? p.method : null;
       openSheet(
         '<h2>' + (p ? 'Edit payment' : 'Add payment') + '</h2>' +
+        (isNew || dirty() ? '<p>The visit is saved together with the payment.</p>' : '') +
         '<div class="group">' +
         '<div class="field"><span class="flabel">Method</span><div class="chips" id="mChips">' +
-        methods.map((m) => '<button type="button" class="chip' + (m === method ? ' on' : '') + '" data-v="' + esc(m) + '">' + esc(m) + '</button>').join('') +
+        data.ref.methods.map((m) => '<button type="button" class="chip' + (m === method ? ' on' : '') + '" data-v="' + esc(m) + '">' + esc(m) + '</button>').join('') +
         '</div></div>' +
         '<div class="field row"><div><label>Amount (₪)</label><input type="number" inputmode="decimal" id="mAmount" value="' + (p ? p.amount : (suggested || '')) + '"></div>' +
         '<div><label>Date</label><input type="date" id="mDate" value="' + esc(p ? p.date : localToday()) + '"></div></div>' +
@@ -444,25 +623,58 @@
             };
           });
           el.querySelector('#mCancel').onclick = close;
-          el.querySelector('#mSave').onclick = async (e) => {
+          el.querySelector('#mSave').onclick = () => {
+            const amount = Number(el.querySelector('#mAmount').value);
+            const date = el.querySelector('#mDate').value || localToday();
             if (!method) { toast('Choose a payment method', true); return; }
-            e.target.disabled = true; e.target.textContent = 'Saving…';
-            try {
-              visit = await api('savePayment', {
-                payment: { id: p ? p.id : null, visitId: visit.id, method, amount: el.querySelector('#mAmount').value, date: el.querySelector('#mDate').value }
-              });
-              close(); toast('Payment saved'); invalidateLists(); update();
-            } catch (err) { e.target.disabled = false; e.target.textContent = 'Save payment'; toast(err.message, true); }
+            if (!(amount > 0)) { toast('Amount must be more than 0', true); return; }
+            // unsaved services / new client → save the visit first (same queue, so it reaches Google first)
+            const committed = isNew || dirty();
+            const target = committed ? commitVisit() : visit;
+            const pay = p ? target.payments.find((x) => x.id === p.id) : { id: tempId('tmpP-') };
+            Object.assign(pay, { method, amount, date });
+            if (!p) target.payments.push(pay);
+            finishVisit(target); upsertLocal(target);
+            const visitKey = target.id;
+            enqueue({
+              action: 'savePayment', visitKey,
+              payload: () => ({ payment: { id: pay.id.indexOf('tmpP-') === 0 ? (idMap[pay.id] || null) : pay.id, visitId: realId(visitKey), method, amount, date } }),
+              onOk: (sv, morePending) => {
+                if (pay.id.indexOf('tmpP-') === 0) { idMap[pay.id] = sv.savedPaymentId; pay.id = sv.savedPaymentId; }
+                if (!morePending) applyToOpenForm(sv, visitKey);
+              }
+            });
+            close();
+            toast(committed ? 'Visit and payment saved' : 'Payment saved');
+            if (committed) showSaved(target); else update();
           };
           if (p) el.querySelector('#mDelete').onclick = async () => {
             if (!(await confirmSheet('Delete this payment?', money(p.amount) + ' · ' + p.method, 'Delete', true))) return;
-            try {
-              visit = await api('deletePayment', { paymentId: p.id });
-              close(); toast('Payment deleted'); invalidateLists(); update();
-            } catch (err) { toast(err.message, true); }
+            const committed = dirty();
+            const target = committed ? commitVisit() : visit;
+            target.payments = target.payments.filter((x) => x.id !== p.id);
+            finishVisit(target); upsertLocal(target);
+            const visitKey = target.id;
+            enqueue({
+              action: 'deletePayment', visitKey,
+              payload: () => ({ paymentId: realId(p.id) }),
+              onOk: (sv, morePending) => { if (!morePending) applyToOpenForm(sv, visitKey); }
+            });
+            close(); toast('Payment deleted');
+            if (committed) showSaved(target); else update();
           };
         }
       );
+    }
+
+    // the server's answer for this visit arrived → update local lists and this form's payments
+    function applyServerVisit(sv, visitKey) {
+      upsertLocal(sv, visitKey);
+      if (state.form === formToken && (realId(visit.id) === realId(visitKey) || visit.id === sv.id)) {
+        visit.id = sv.id; visit.rowNumber = sv.rowNumber; visit.paid = sv.paid; visit.cost = sv.cost;
+        visit.payments = sv.payments;
+        drawPayments();
+      }
     }
 
     // events
@@ -474,7 +686,6 @@
       c.onclick = () => {
         const v = c.dataset.v;
         draft.services = draft.services.includes(v) ? draft.services.filter((x) => x !== v) : draft.services.concat(v);
-        // keep the same order as the price list
         draft.services.sort((a, b) => services.indexOf(a) - services.indexOf(b));
         c.classList.toggle('on');
         update();
@@ -483,66 +694,57 @@
     ['#fDesign', '#fFixes', '#fTip', '#fDiscount', '#fName', '#fDate', '#fNotes'].forEach((s) => { $(s).oninput = update; });
     $('#fProdSearch').oninput = drawProducts;
 
-    $('#saveBtn').onclick = async (e) => {
-      readInputs();
-      if (!draft.name.trim()) { toast('Please enter a name', true); $('#fName').focus(); return; }
-      if (draft.services.includes('Design') && draft.designFee === '') { toast('Design fee is required', true); return; }
-      const btn = e.currentTarget;
-      btn.disabled = true; btn.textContent = 'Saving…';
-      try {
-        const result = await api('saveVisit', { visit: draft });
-        // stock changed → refresh product quantities in the background
-        loadRef().catch(() => {});
-        invalidateLists();
-        toast('Saved');
-        if (!saved) {
-          // stay on the form (now saved) so a payment can be added right away
-          location.replace('#visit/' + encodeURIComponent(result.id) + '?from=' + backTo);
-        } else {
-          location.hash = '#' + backTo;
-        }
-      } catch (err) {
-        btn.disabled = false; btn.textContent = 'Save';
-        toast(err.message, true);
-      }
+    $('#saveBtn').onclick = () => {
+      if (!validate()) return;
+      const updated = commitVisit();
+      toast('Saved');
+      if (isNew) showSaved(updated); // stay, so a payment can still be added
+      else location.hash = '#' + backTo;
     };
 
-    if (saved) {
+    if (!isNew) {
       $('#removeClient').onclick = async () => {
         if (!(await confirmSheet('Remove ' + (visit.name || 'this client') + '?', 'The row is emptied (name, services, notes, cost) so it can be reused. Payments stay in the Payments sheet.', 'Remove client', true))) return;
-        try { await api('removeClient', { id: visit.id }); invalidateLists(); toast('Client removed'); location.hash = '#' + backTo; }
-        catch (err) { toast(err.message, true); }
+        const key = visit.id;
+        adjustStockLocal(visit.products, []);
+        removeLocal(key);
+        enqueue({ action: 'removeClient', visitKey: key, payload: () => ({ id: realId(key) }) });
+        toast('Client removed');
+        location.hash = '#' + backTo;
       };
       $('#deleteVisit').onclick = async () => {
         if (!(await confirmSheet('Delete this row permanently?', 'The visit and its payments are deleted from the sheet. This cannot be undone from the app.', 'Delete permanently', true))) return;
-        try { await api('deleteVisit', { id: visit.id }); invalidateLists(); toast('Deleted'); location.hash = '#' + backTo; }
-        catch (err) { toast(err.message, true); }
+        const key = visit.id;
+        adjustStockLocal(visit.products, []);
+        removeLocal(key);
+        enqueue({ action: 'deleteVisit', visitKey: key, payload: () => ({ id: realId(key) }) });
+        toast('Deleted');
+        location.hash = '#' + backTo;
       };
     }
+
+    const formToken = { visitKey: visit.id, apply: applyServerVisit };
+    state.form = formToken;
 
     drawProducts();
     update();
     initial = JSON.stringify(draft);
   }
 
-  function invalidateLists() {
-    store.del(CACHE_PREFIX + 'today');
-    store.del(CACHE_PREFIX + 'unpaid');
-  }
-
   // ───────────── router ─────────────
-  async function route() {
-    if (!store.get(KEY_STORAGE)) { renderLogin(); return; }
-    document.body.classList.remove('login-open');
-    if (!state.ref) {
-      state.ref = store.get(CACHE_PREFIX + 'ref');
-      if (!state.ref) {
+  function route() {
+    if (!store.get(KEY_STORAGE) || !data || !data.ref) {
+      if (store.get(KEY_STORAGE) && !data) {
+        // signed in but no data on this phone yet
         $view.innerHTML = skeleton(4);
-        try { await loadRef(); } catch (e) { $view.innerHTML = '<div class="empty">' + esc(e.message) + '<br><br><button class="btn small" onclick="location.reload()">Try again</button></div>'; return; }
-      } else {
-        loadRef().catch(() => {}); // refresh prices/products quietly
+        api('sync').then((d) => { data = { ref: d.ref, today: d.today, unpaid: d.unpaid, syncedAt: Date.now() }; persist(); route(); })
+          .catch((e) => { $view.innerHTML = '<div class="empty">' + esc(e.message) + '<br><br><button class="btn small" onclick="location.reload()">Try again</button></div>'; });
+        return;
       }
+      renderLogin();
+      return;
     }
+    document.body.classList.remove('login-open');
 
     const hash = location.hash.replace(/^#/, '') || 'today';
     const [path, query] = hash.split('?');
@@ -550,36 +752,27 @@
     const parts = path.split('/');
     const name = parts[0];
     state.route = name;
+    state.form = null;
     document.body.classList.toggle('form-open', name === 'visit' || name === 'new');
     document.querySelectorAll('.tabbar a').forEach((a) => a.classList.toggle('active', a.dataset.tab === name));
     $modalRoot.innerHTML = '';
     window.scrollTo(0, 0);
 
-    setRefreshing(true);
-    try {
-      if (name === 'today') await renderToday();
-      else if (name === 'unpaid') await renderUnpaid();
-      else if (name === 'prices') renderPrices();
-      else if (name === 'visit') await renderVisit(decodeURIComponent(parts[1] || ''), from);
-      else if (name === 'new') await renderVisit(null, 'today');
-      else { location.hash = '#today'; }
-    } catch (e) {
-      toast(e.message, true);
-    } finally {
-      setRefreshing(false);
-    }
+    if (name === 'today') renderToday();
+    else if (name === 'unpaid') renderUnpaid();
+    else if (name === 'prices') renderPrices();
+    else if (name === 'visit') renderVisit(decodeURIComponent(parts[1] || ''), from);
+    else if (name === 'new') renderVisit(null, 'today');
+    else { location.hash = '#today'; return; }
+
+    // quietly refresh in the background when the data is getting old
+    if (['today', 'unpaid', 'prices'].includes(name) && Date.now() - (data.syncedAt || 0) > STALE_MS) scheduleSync(0);
   }
 
-  $refresh.onclick = async () => {
-    setRefreshing(true);
-    try { await loadRef(); } catch (e) { /* shown by route */ }
-    route();
-  };
-
+  $refresh.onclick = () => { if (data) sync(); };
   window.addEventListener('hashchange', route);
-  // when the app comes back to the screen, refresh the list (not the form, to keep typed data)
   document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState === 'visible' && (state.route === 'today' || state.route === 'unpaid')) route();
+    if (document.visibilityState === 'visible' && data) scheduleSync(0);
   });
 
   if ('serviceWorker' in navigator && location.protocol === 'https:') {
@@ -587,4 +780,5 @@
   }
 
   route();
+  if (data && store.get(KEY_STORAGE)) scheduleSync(0); // fresh data on every app open
 })();
