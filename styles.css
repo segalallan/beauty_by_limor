@@ -207,3 +207,21 @@ button { cursor: pointer; }
 .price-row { display: flex; justify-content: space-between; align-items: center; }
 .hidden { display: none !important; }
 body.form-open .tabbar, body.login-open .tabbar, body.login-open .topbar { display: none; }
+
+/* ── save progress strip (under the top bar) ── */
+.save-status {
+  position: fixed; left: 50%; top: calc(64px + var(--safe-top)); z-index: 40;
+  transform: translate(-50%, -8px); opacity: 0; pointer-events: none;
+  width: min(92vw, 420px); background: var(--surface); border: 1px solid var(--line);
+  border-radius: 12px; box-shadow: 0 6px 18px rgba(29, 26, 23, .12);
+  padding: 9px 12px 8px; transition: opacity .18s ease, transform .18s ease;
+}
+.save-status.show { opacity: 1; transform: translate(-50%, 0); }
+.save-status-text { font-size: 13px; color: var(--ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.save-status-text small { color: var(--muted); }
+.save-status-bar { height: 3px; border-radius: 3px; background: var(--accent-soft); margin-top: 7px; overflow: hidden; }
+.save-status-bar span { display: block; height: 100%; width: 0; background: var(--ink); border-radius: 3px; transition: width 1.6s cubic-bezier(.2, .7, .3, 1); }
+.save-status.done .save-status-bar span { background: var(--green); transition-duration: .25s; }
+.save-status.done .save-status-text { color: var(--green); }
+.save-status.error .save-status-bar span { background: var(--red); }
+.save-status.error .save-status-text { color: var(--red); }

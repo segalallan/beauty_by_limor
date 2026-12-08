@@ -12,7 +12,8 @@
   const API_URL = (window.APP_CONFIG || {}).API_URL;
   const KEY_STORAGE = 'bbl.key';
   const DATA_STORAGE = 'bbl.data.v2';
-  const STALE_MS = 60 * 1000; // re-sync in the background if data is older than this when switching tabs
+  const STALE_MS = 2 * 60 * 1000; // background check for other people's changes: on open, on ↻, and when data is older than this
+  const AUTO_SYNC_MS = 2 * 60 * 1000; // ...and every 2 minutes while the app is open
   const UNPAID_FROM_ROW = 1856; // keep in sync with Code.gs
 
   const $view = document.getElementById('view');
@@ -120,10 +121,22 @@
     return all.find((v) => v.id === id) || null;
   }
 
+  const inThisMonth = (v) => !!(v && v.name && v.date && v.date.slice(0, 7) === localToday().slice(0, 7));
+
+  /** Keep the "December: ₪X · N clients" line right without re-reading the sheet. */
+  function adjustMonth(prev, next) {
+    if (!data.unpaid || !data.unpaid.month) return;
+    const m = data.unpaid.month;
+    if (inThisMonth(prev)) { m.total -= prev.cost || 0; m.count -= 1; }
+    if (inThisMonth(next)) { m.total += next.cost || 0; m.count += 1; }
+  }
+
   /** Put a visit into the right local lists (or take it out), then recompute today's summary. */
   function upsertLocal(v, oldId) {
     const today = localToday();
     const key = oldId || v.id;
+    const prev = findLocal(key) || (v.id !== key ? findLocal(v.id) : null);
+    adjustMonth(prev ? { name: prev.name, date: prev.date, cost: prev.cost } : null, v);
     const strip = (list) => list.filter((x) => x.id !== key && x.id !== v.id);
     if (data.today) {
       data.today.visits = strip(data.today.visits);
@@ -140,6 +153,7 @@
   }
 
   function removeLocal(id) {
+    adjustMonth(findLocal(id), null);
     if (data.today) {
       data.today.visits = data.today.visits.filter((x) => x.id !== id);
       data.today.summary = { total: data.today.visits.reduce((s, x) => s + x.cost, 0), count: data.today.visits.length };
@@ -162,8 +176,30 @@
   const realId = (id) => idMap[id] || id;
   let queueRunning = false;
 
+  // the ↻ icon spins only while changes are being written (or when you tap it yourself)
+  let manualSync = false;
   function setBusy() {
-    $refresh.classList.toggle('spinning', queueRunning || syncing);
+    $refresh.classList.toggle('spinning', queueRunning || manualSync);
+  }
+
+  // ── progress strip: shows each save going through its stages ──
+  const $status = document.createElement('div');
+  $status.className = 'save-status';
+  $status.setAttribute('role', 'status');
+  $status.innerHTML = '<div class="save-status-text"></div><div class="save-status-bar"><span></span></div>';
+  document.body.appendChild($status);
+  let statusTimer = null, stageTimer = null, opsDone = 0;
+
+  function showStage(text, progress, kind) {
+    clearTimeout(statusTimer);
+    $status.querySelector('.save-status-text').innerHTML = text;
+    $status.querySelector('.save-status-bar span').style.width = progress + '%';
+    $status.className = 'save-status show' + (kind ? ' ' + kind : '');
+  }
+
+  function hideStatus(delay) {
+    clearTimeout(statusTimer);
+    statusTimer = setTimeout(() => { $status.className = 'save-status'; }, delay);
   }
 
   function enqueue(op) {
@@ -174,20 +210,37 @@
   async function runQueue() {
     if (queueRunning) return;
     queueRunning = true; setBusy();
+    opsDone = 0;
     while (queue.length) {
       const op = queue[0];
+      const total = opsDone + queue.length;
+      const counter = total > 1 ? ' <small>(' + (opsDone + 1) + ' of ' + total + ')</small>' : '';
+      const label = esc(op.label || 'Saving');
+      // stage 1: request leaves the phone; stage 2: Google is writing to the sheet
+      showStage('<b>' + label + '</b>' + counter + ' · Sending to Google…', 15);
+      clearTimeout(stageTimer);
+      stageTimer = setTimeout(() => showStage('<b>' + label + '</b>' + counter + ' · Updating the sheet…', 70), 600);
       try {
         const result = await api(op.action, op.payload());
+        clearTimeout(stageTimer);
         queue.shift();
+        opsDone++;
         if (op.onOk) op.onOk(result, queue.some((q) => q.visitKey && q.visitKey === op.visitKey));
+        // stage 3: confirmed by Google
+        showStage('<b>' + label + '</b>' + counter + ' · Saved ✓', 100, 'done');
       } catch (e) {
+        clearTimeout(stageTimer);
         queue.length = 0;
+        showStage('<b>Not saved</b> · ' + esc(e.message), 100, 'error');
+        hideStatus(5000);
         toast('Not saved: ' + e.message, true);
-        break;
+        queueRunning = false; setBusy();
+        scheduleSync(300); // reload the real data so the screen matches the sheet again
+        return;
       }
     }
     queueRunning = false; setBusy();
-    scheduleSync(300);
+    hideStatus(1200);
   }
 
   // ───────────── sync ─────────────
@@ -195,12 +248,14 @@
 
   function scheduleSync(ms) {
     clearTimeout(syncTimer);
-    syncTimer = setTimeout(sync, ms || 0);
+    syncTimer = setTimeout(() => sync(), ms || 0);
   }
 
-  async function sync() {
-    if (queueRunning || syncing) { if (!syncing) scheduleSync(500); return; }
-    syncing = true; setBusy();
+  // Silent background check for changes made elsewhere (e.g. by the other phone).
+  async function sync(manual) {
+    if (manual === true) { manualSync = true; setBusy(); }
+    if (queueRunning || syncing) { if (!syncing && !queueRunning) scheduleSync(500); if (queueRunning) { manualSync = false; setBusy(); } return; }
+    syncing = true;
     try {
       const d = await api('sync');
       if (queueRunning || queue.length) return; // newer local changes on the way; try again after them
@@ -213,9 +268,10 @@
         else if (state.route === 'prices') renderPrices();
       }
     } catch (e) {
-      if (state.route !== 'login') toast(e.message, true);
+      // background checks stay quiet; show the error only if you tapped ↻ or today's list can't load
+      if (manual === true || (state.route === 'today' && (!data.today || data.today.date !== localToday()))) toast(e.message, true);
     } finally {
-      syncing = false; setBusy();
+      syncing = false; manualSync = false; setBusy();
     }
   }
 
@@ -387,7 +443,7 @@
           const original = p ? p.originalService || null : null;
           if (p) { p.service = service; p.price = price; delete p.originalService; } else data.ref.prices.push({ service, price });
           persist(); close(); renderPrices();
-          enqueue({ action: 'savePrice', payload: () => ({ price: { service, price }, originalService: original }) });
+          enqueue({ action: 'savePrice', label: 'Saving price: ' + service, payload: () => ({ price: { service, price }, originalService: original }) });
         };
         if (p) {
           p.originalService = p.service;
@@ -395,7 +451,7 @@
             if (!(await confirmSheet('Delete "' + p.service + '"?', 'It will no longer be available for new visits.', 'Delete', true))) return;
             data.ref.prices = data.ref.prices.filter((x) => x !== p);
             persist(); close(); renderPrices();
-            enqueue({ action: 'deletePrice', payload: () => ({ service: p.originalService }) });
+            enqueue({ action: 'deletePrice', label: 'Deleting ' + p.originalService, payload: () => ({ service: p.originalService }) });
           };
         }
       }
@@ -578,7 +634,7 @@
       const wasNew = isNew;
       const payload = Object.assign({}, draft, { isNew: wasNew, products: updated.products });
       enqueue({
-        action: 'saveVisit', visitKey,
+        action: 'saveVisit', visitKey, label: 'Saving ' + updated.name,
         payload: () => ({ visit: Object.assign({}, payload, { id: wasNew ? '' : realId(visitKey) }) }),
         onOk: (sv, morePending) => {
           if (wasNew) {
@@ -637,7 +693,7 @@
             finishVisit(target); upsertLocal(target);
             const visitKey = target.id;
             enqueue({
-              action: 'savePayment', visitKey,
+              action: 'savePayment', visitKey, label: 'Saving payment ' + money(amount),
               payload: () => ({ payment: { id: pay.id.indexOf('tmpP-') === 0 ? (idMap[pay.id] || null) : pay.id, visitId: realId(visitKey), method, amount, date } }),
               onOk: (sv, morePending) => {
                 if (pay.id.indexOf('tmpP-') === 0) { idMap[pay.id] = sv.savedPaymentId; pay.id = sv.savedPaymentId; }
@@ -656,7 +712,7 @@
             finishVisit(target); upsertLocal(target);
             const visitKey = target.id;
             enqueue({
-              action: 'deletePayment', visitKey,
+              action: 'deletePayment', visitKey, label: 'Deleting payment ' + money(p.amount),
               payload: () => ({ paymentId: realId(p.id) }),
               onOk: (sv, morePending) => { if (!morePending) applyToOpenForm(sv, visitKey); }
             });
@@ -708,7 +764,7 @@
         const key = visit.id;
         adjustStockLocal(visit.products, []);
         removeLocal(key);
-        enqueue({ action: 'removeClient', visitKey: key, payload: () => ({ id: realId(key) }) });
+        enqueue({ action: 'removeClient', label: 'Removing ' + visit.name, visitKey: key, payload: () => ({ id: realId(key) }) });
         toast('Client removed');
         location.hash = '#' + backTo;
       };
@@ -717,7 +773,7 @@
         const key = visit.id;
         adjustStockLocal(visit.products, []);
         removeLocal(key);
-        enqueue({ action: 'deleteVisit', visitKey: key, payload: () => ({ id: realId(key) }) });
+        enqueue({ action: 'deleteVisit', label: 'Deleting ' + visit.name, visitKey: key, payload: () => ({ id: realId(key) }) });
         toast('Deleted');
         location.hash = '#' + backTo;
       };
@@ -769,7 +825,7 @@
     if (['today', 'unpaid', 'prices'].includes(name) && Date.now() - (data.syncedAt || 0) > STALE_MS) scheduleSync(0);
   }
 
-  $refresh.onclick = () => { if (data) sync(); };
+  $refresh.onclick = () => { if (data) sync(true); };
   window.addEventListener('hashchange', route);
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'visible' && data) scheduleSync(0);
@@ -781,4 +837,7 @@
 
   route();
   if (data && store.get(KEY_STORAGE)) scheduleSync(0); // fresh data on every app open
+  setInterval(() => {
+    if (document.visibilityState === 'visible' && data && store.get(KEY_STORAGE) && !queueRunning) sync();
+  }, AUTO_SYNC_MS);
 })();
