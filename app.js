@@ -387,12 +387,10 @@
       ? '<div class="cards">' + d.visits.map((v) => cardHtml(v, 'cost', true)).join('') + '</div>'
       : '<div class="empty"><div class="big">🌿</div>No clients for today yet.</div>';
     $view.innerHTML =
-      '<div class="summary sticky"><div class="label">' + esc(dmy(d.date)) + '</div>' +
-      '<div class="value">Today: ' + money(d.summary.total) + ' · ' + d.summary.count + ' clients</div></div>' +
-      list +
-      '<button class="fab" id="addClient"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>Add client</button>';
+      '<div class="summary sticky compact"><div class="value">Today: ' + money(d.summary.total) + ' · ' + d.summary.count + ' clients</div>' +
+      '<div class="label">' + esc(dmy(d.date)) + '</div></div>' +
+      list;
     bindCards('today');
-    document.getElementById('addClient').onclick = () => { location.hash = '#new'; };
   }
 
   function renderUnpaid() {
