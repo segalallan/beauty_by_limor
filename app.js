@@ -349,11 +349,11 @@
   }
 
   // ───────────── list screens (all render synchronously from local data) ─────────────
-  function cardHtml(v, amountField) {
+  function cardHtml(v, amountField, hideDate) {
     const amount = amountField === 'balance' ? v.balance : v.cost;
     const showAmount = !(amountField === 'cost' && v.costBlank);
     const cls = amountField === 'cost' ? statusClass(v.status) : (v.status === 'Partial' ? 'partial' : '');
-    const sub = [dmy(v.date), v.services.join(', ')].filter(Boolean).join(' · ');
+    const sub = [hideDate ? '' : dmy(v.date), v.services.join(', ')].filter(Boolean).join(' · ');
     return '<button class="card" data-id="' + esc(v.id) + '">' +
       '<div class="avatar" dir="auto">' + esc(initials(v.name)) + '</div>' +
       '<div class="card-main"><div class="card-name" dir="auto">' + esc(v.name) + '</div>' +
@@ -384,10 +384,10 @@
       return;
     }
     const list = d.visits.length
-      ? '<div class="cards">' + d.visits.map((v) => cardHtml(v, 'cost')).join('') + '</div>'
+      ? '<div class="cards">' + d.visits.map((v) => cardHtml(v, 'cost', true)).join('') + '</div>'
       : '<div class="empty"><div class="big">🌿</div>No clients for today yet.</div>';
     $view.innerHTML =
-      '<div class="summary"><div class="label">' + esc(dmy(d.date)) + '</div>' +
+      '<div class="summary sticky"><div class="label">' + esc(dmy(d.date)) + '</div>' +
       '<div class="value">Today: ' + money(d.summary.total) + ' · ' + d.summary.count + ' clients</div></div>' +
       list +
       '<button class="fab" id="addClient"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>Add client</button>';
@@ -491,15 +491,7 @@
     const services = data.ref.prices.map((p) => p.service);
     draft.services.forEach((s) => { if (!services.includes(s)) services.push(s); });
 
-    $view.innerHTML =
-      '<div class="form-header"><button class="icon-btn" id="back" aria-label="Back"><svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 18l-6-6 6-6"/></svg></button>' +
-      '<h1>' + (isNew ? 'New client' : 'Edit visit') + '</h1></div>' +
-
-      '<div class="group">' +
-      '<div class="field"><label for="fName">Name</label><input type="text" id="fName" dir="auto" value="' + esc(draft.name) + '" placeholder="Client name"></div>' +
-      '<div class="field"><label for="fDate">Date</label><input type="date" id="fDate" value="' + esc(draft.date) + '"></div>' +
-      '</div>' +
-
+    const SERVICES_HTML =
       '<div class="group">' +
       '<div class="field"><span class="flabel">Services</span><div class="chips" id="fServices">' +
       services.map((s) => '<button type="button" class="chip' + (draft.services.includes(s) ? ' on' : '') + '" data-v="' + esc(s) + '">' + esc(s) + '</button>').join('') +
@@ -510,10 +502,24 @@
       '<div class="field" id="wTip"><label for="fTip">Tip (₪)</label><input type="number" inputmode="decimal" id="fTip" value="' + (draft.tip || '') + '"></div>' +
       '<div class="field" id="wDiscount"><label for="fDiscount">Discount (₪)</label><input type="number" inputmode="decimal" id="fDiscount" value="' + (draft.discount || '') + '"></div>' +
       '<div class="field"><label for="fNotes">Notes</label><textarea id="fNotes" dir="auto">' + esc(draft.notes) + '</textarea></div>' +
+      '</div>';
+    const PAYMENTS_HTML =
+      '<div class="section-title">Payments</div>' +
+      '<div class="group" id="payGroup"></div>';
+    const SERVICES_FIRST = SERVICES_HTML + PAYMENTS_HTML;
+    const PAYMENTS_FIRST = PAYMENTS_HTML + '<div class="section-title">Services</div>' + SERVICES_HTML;
+
+    $view.innerHTML =
+      '<div class="form-header"><button class="icon-btn" id="back" aria-label="Back"><svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 18l-6-6 6-6"/></svg></button>' +
+      '<h1>' + (isNew ? 'New client' : 'Edit visit') + '</h1></div>' +
+
+      '<div class="group">' +
+      '<div class="field"><label for="fName">Name</label><input type="text" id="fName" dir="auto" value="' + esc(draft.name) + '" placeholder="Client name"></div>' +
+      '<div class="field"><label for="fDate">Date</label><input type="date" id="fDate" value="' + esc(draft.date) + '"></div>' +
       '</div>' +
 
-      '<div class="section-title">Payments</div>' +
-      '<div class="group" id="payGroup"></div>' +
+      // opened from Unpaid → payments come first, services below
+      (backTo === 'unpaid' ? PAYMENTS_FIRST : SERVICES_FIRST) +
 
       (!isNew
         ? '<div class="section-title">Remove</div><div class="stack">' +
@@ -801,6 +807,7 @@
       return;
     }
     document.body.classList.remove('login-open');
+    setTopbarHeight();
 
     const hash = location.hash.replace(/^#/, '') || 'today';
     const [path, query] = hash.split('?');
@@ -834,6 +841,11 @@
   if ('serviceWorker' in navigator && location.protocol === 'https:') {
     navigator.serviceWorker.register('sw.js').catch(() => {});
   }
+
+  // the sticky Today total sits right under the top bar, whatever its height on this phone
+  const setTopbarHeight = () => document.documentElement.style.setProperty('--topbar-h', document.querySelector('.topbar').offsetHeight + 'px');
+  setTopbarHeight();
+  window.addEventListener('resize', setTopbarHeight);
 
   route();
   if (data && store.get(KEY_STORAGE)) scheduleSync(0); // fresh data on every app open

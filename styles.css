@@ -225,3 +225,9 @@ body.form-open .tabbar, body.login-open .tabbar, body.login-open .topbar { displ
 .save-status.done .save-status-text { color: var(--green); }
 .save-status.error .save-status-bar span { background: var(--red); }
 .save-status.error .save-status-text { color: var(--red); }
+
+/* Today: daily total stays visible while scrolling */
+.summary.sticky {
+  position: sticky; top: var(--topbar-h, 61px); z-index: 5;
+  box-shadow: 0 6px 14px -8px rgba(29, 26, 23, .18);
+}
