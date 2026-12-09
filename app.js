@@ -20,9 +20,20 @@
   const $modalRoot = document.getElementById('modalRoot');
   const $toast = document.getElementById('toast');
   const $refresh = document.getElementById('refreshBtn');
-  const $topForm = document.createElement('div');
-  $topForm.className = 'topbar-form';
-  $refresh.parentNode.insertBefore($topForm, $refresh);
+  // the visit sheet: slides up over Today / Unpaid, the list stays visible above it
+  const $sheetLayer = document.createElement('div');
+  $sheetLayer.className = 'sheet-layer';
+  $sheetLayer.innerHTML =
+    '<div class="sheet-catch" aria-hidden="true"></div>' +
+    '<div class="visit-sheet" role="dialog" aria-modal="true" aria-label="Visit">' +
+    '<div class="sheet-grab" aria-hidden="true"><span></span></div>' +
+    '<div class="sheet-head"></div><div class="sheet-body"></div><div class="sheet-foot"></div></div>';
+  document.body.appendChild($sheetLayer);
+  const $sheet = $sheetLayer.querySelector('.visit-sheet');
+  const $sheetHead = $sheetLayer.querySelector('.sheet-head');
+  const $sheetBody = $sheetLayer.querySelector('.sheet-body');
+  const $sheetFoot = $sheetLayer.querySelector('.sheet-foot');
+  const $sheetCatch = $sheetLayer.querySelector('.sheet-catch');
 
   // ───────────── storage (wrapped: storage can fail in private mode) ─────────────
   const store = {
@@ -147,6 +158,7 @@
       data.today.visits.sort((a, b) => (a.rowNumber || 1e9) - (b.rowNumber || 1e9));
       data.today.summary = { total: data.today.visits.reduce((s, x) => s + x.cost, 0), count: data.today.visits.length };
     }
+    refreshUnderlay();
     if (data.unpaid) {
       data.unpaid.visits = strip(data.unpaid.visits);
       if (v.name && v.status !== 'Paid' && v.cost > 0 && (!v.rowNumber || v.rowNumber >= UNPAID_FROM_ROW)) data.unpaid.visits.push(v);
@@ -163,6 +175,7 @@
     }
     if (data.unpaid) data.unpaid.visits = data.unpaid.visits.filter((x) => x.id !== id);
     persist();
+    refreshUnderlay();
   }
 
   function adjustStockLocal(oldList, newList) {
@@ -368,39 +381,160 @@
 
   function bindCards(from) {
     $view.querySelectorAll('.card[data-id]').forEach((c) => {
-      c.onclick = () => {
-        // the tapped name will morph into the top bar
-        const nameEl = c.querySelector('.card-name');
-        if (nameEl) nameEl.style.viewTransitionName = 'client-name';
-        state.morphId = c.dataset.id;
-        location.hash = '#visit/' + encodeURIComponent(c.dataset.id) + '?from=' + from;
-      };
+      c.onclick = () => { location.hash = '#visit/' + encodeURIComponent(c.dataset.id) + '?from=' + from; };
     });
-    // coming back from a visit: its card is where the top-bar name morphs back to
-    if (state.morphId && morphing) {
-      const card = Array.prototype.find.call($view.querySelectorAll('.card[data-id]'), (x) => realId(x.dataset.id) === realId(state.morphId));
-      const nameEl = card && card.querySelector('.card-name');
-      if (nameEl) nameEl.style.viewTransitionName = 'client-name';
-    }
+    if (sheet.open) placeStrip(false);
   }
 
-  // ───────────── screen transitions ─────────────
-  let morphing = false;
   const reduceMotion = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-  function withTransition(fn) {
-    if (!document.startViewTransition || reduceMotion) { fn(); return; }
-    morphing = true;
-    const t = document.startViewTransition(() => { fn(); });
-    t.finished.finally(() => {
-      morphing = false;
-      document.querySelectorAll('.card-name').forEach((n) => { n.style.viewTransitionName = ''; });
+
+  // ───────────── the visit sheet ─────────────
+  const sheet = { open: false, id: null, under: null, closeToken: 0 };
+  const EASE = 'cubic-bezier(0.22,1,0.36,1)';
+
+  function showSheet(under) {
+    sheet.under = under;
+    if (sheet.open) return;
+    sheet.open = true;
+    sheet.fresh = true; // first placement happens without the size animation
+    sheet.closeToken++;
+    window.scrollTo(0, 0);
+    document.body.classList.add('sheet-open');
+    $sheetLayer.classList.add('open');
+    $sheet.style.transform = '';
+    if (!reduceMotion) $sheet.animate([{ transform: 'translateY(100%)' }, { transform: 'translateY(0)' }], { duration: 320, easing: EASE });
+  }
+
+  function hideSheet(fromOffset) {
+    if (!sheet.open) return;
+    sheet.open = false; sheet.id = null;
+    document.body.classList.remove('sheet-open', 'sheet-full');
+    const token = ++sheet.closeToken;
+    const done = () => {
+      if (token !== sheet.closeToken) return; // reopened meanwhile
+      $sheetLayer.classList.remove('open');
+      $sheet.style.transform = '';
+      $sheetHead.innerHTML = ''; $sheetBody.innerHTML = ''; $sheetFoot.innerHTML = '';
+    };
+    if (reduceMotion) { done(); return; }
+    $sheet.animate([{ transform: 'translateY(' + (fromOffset || 0) + 'px)' }, { transform: 'translateY(100%)' }], { duration: 240, easing: 'cubic-bezier(0.4,0,1,1)', fill: 'forwards' })
+      .finished.then(() => { $sheet.getAnimations().forEach((a) => a.cancel()); done(); });
+  }
+
+  /** Show the open client's card just above the sheet (others dimmed) and size the sheet to start below it. */
+  function placeStrip(animate) {
+    if (!sheet.open) return;
+    const topbarBottom = document.querySelector('.topbar').getBoundingClientRect().bottom;
+    const cardsEl = $view.querySelector('.cards');
+    let top;
+    if (cardsEl) {
+      const card = Array.prototype.find.call(cardsEl.querySelectorAll('.card[data-id]'), (c) => realId(c.dataset.id) === realId(sheet.id));
+      cardsEl.querySelectorAll('.card').forEach((c) => c.classList.toggle('current', c === card));
+      const shiftNow = new DOMMatrixReadOnly(getComputedStyle(cardsEl).transform === 'none' ? undefined : getComputedStyle(cardsEl).transform).m42;
+      const naturalTop = cardsEl.getBoundingClientRect().top - shiftNow;
+      cardsEl.style.transition = animate && !reduceMotion ? '' : 'none';
+      cardsEl.style.transform = card && card.offsetTop ? 'translateY(' + (-card.offsetTop) + 'px)' : '';
+      top = naturalTop + (card ? card.offsetHeight + 10 : 0);
+    } else {
+      const above = $view.querySelector('.summary, .empty');
+      top = above ? above.getBoundingClientRect().bottom + 10 : topbarBottom + 10;
+    }
+    top = Math.round(Math.max(topbarBottom + 40, Math.min(top, window.innerHeight * 0.5)));
+    const instant = !animate || reduceMotion || sheet.fresh;
+    sheet.fresh = false;
+    $sheetLayer.classList.toggle('instant', instant);
+    $sheetLayer.style.setProperty('--sheet-top', top + 'px');
+    if (instant) requestAnimationFrame(() => requestAnimationFrame(() => $sheetLayer.classList.remove('instant')));
+  }
+
+  /** Re-draw the list behind the sheet (new amounts, a new card, the climbing total) */
+  let underlayQueued = false;
+  function refreshUnderlay() {
+    if (!sheet.open || underlayQueued) return;
+    underlayQueued = true;
+    requestAnimationFrame(() => {
+      underlayQueued = false;
+      if (!sheet.open) return;
+      if (sheet.under === 'unpaid') renderUnpaid(); else renderToday();
+      if (state.formPreview) state.formPreview();
     });
   }
+
+  // close: tap the list above the sheet, or drag the sheet down by its handle / header
+  $sheetCatch.addEventListener('click', () => { const b = document.getElementById('back'); if (b) b.click(); });
+  (function dragToClose() {
+    let sy = null, t0 = 0, pid = null, dy = 0;
+    const onDown = (e) => {
+      if (!e.target.closest('.sheet-grab, .sheet-head') || e.target.closest('input, textarea, select, button')) return;
+      sy = e.clientY; t0 = performance.now(); pid = e.pointerId; dy = 0;
+      try { $sheet.setPointerCapture(pid); } catch (err) { /* ignore */ }
+    };
+    const onMove = (e) => {
+      if (sy === null || e.pointerId !== pid) return;
+      dy = Math.max(0, e.clientY - sy);
+      $sheet.style.transform = 'translateY(' + dy + 'px)';
+    };
+    const onUp = async (e) => {
+      if (sy === null || e.pointerId !== pid) return;
+      const ms = performance.now() - t0;
+      sy = null; pid = null;
+      if (dy > 90 || (dy > 20 && dy / Math.max(ms, 1) > 0.5)) {
+        sheet.dragOffset = dy;
+        const b = document.getElementById('back');
+        if (b) await b.onclick();
+        await new Promise((r) => setTimeout(r, 60)); // closing happens on the next tick
+        if (sheet.open) springBack();
+      } else springBack();
+    };
+    const springBack = () => {
+      const from = dy; dy = 0; $sheet.style.transform = '';
+      if (from && !reduceMotion) $sheet.animate([{ transform: 'translateY(' + from + 'px)' }, { transform: 'translateY(0)' }], { duration: 220, easing: EASE });
+    };
+    $sheet.addEventListener('pointerdown', onDown);
+    $sheet.addEventListener('pointermove', onMove);
+    $sheet.addEventListener('pointerup', onUp);
+    $sheet.addEventListener('pointercancel', onUp);
+  })();
+
+  // typing (name, notes, numbers): give the sheet the whole screen so the keyboard doesn't squeeze it
+  $sheet.addEventListener('focusin', (e) => { if (e.target.matches('input:not([type=date]), textarea')) document.body.classList.add('sheet-full'); });
+  $sheet.addEventListener('focusout', () => {
+    setTimeout(() => { if (!$sheet.contains(document.activeElement)) document.body.classList.remove('sheet-full'); }, 50);
+  });
 
   function skeleton(n) {
     let s = '<div class="cards">';
     for (let i = 0; i < n; i++) s += '<div class="skeleton"></div>';
     return s + '</div>';
+  }
+
+  // ── count-up: the daily total climbs (or drops) to its new value instead of jumping ──
+  const counter = { total: null, count: null, date: null, raf: 0 };
+  function countTo(total, count, date) {
+    const startTotal = counter.date === date && counter.total !== null ? counter.total : total;
+    const startCount = counter.date === date && counter.count !== null ? counter.count : count;
+    return { from: startTotal, fromCount: startCount, run() {
+      cancelAnimationFrame(counter.raf);
+      const elT = document.getElementById('todayTotal'), elC = document.getElementById('todayCount');
+      counter.date = date;
+      if ((startTotal === total && startCount === count) || reduceMotion) {
+        counter.total = total; counter.count = count;
+        if (elT) elT.textContent = money(total);
+        if (elC) elC.textContent = count;
+        return;
+      }
+      const ms = 700, t0 = performance.now();
+      const step = (now) => {
+        const t = Math.min(1, (now - t0) / ms);
+        const e = 1 - Math.pow(1 - t, 3); // fast start, gentle stop
+        counter.total = Math.round(startTotal + (total - startTotal) * e);
+        counter.count = Math.round(startCount + (count - startCount) * e);
+        if (elT) elT.textContent = money(counter.total);
+        if (elC) elC.textContent = counter.count;
+        if (t < 1) counter.raf = requestAnimationFrame(step);
+      };
+      counter.raf = requestAnimationFrame(step);
+    } };
   }
 
   function renderToday() {
@@ -411,14 +545,16 @@
       scheduleSync(0);
       return;
     }
+    const shownTotal = countTo(d.summary.total, d.summary.count, d.date);
     const list = d.visits.length
       ? '<div class="cards">' + d.visits.map((v) => cardHtml(v, 'cost', true)).join('') + '</div>'
       : '<div class="empty"><div class="big">🌿</div>No clients for today yet.</div>';
     $view.innerHTML =
-      '<div class="summary sticky compact"><div class="value">Today: ' + money(d.summary.total) + ' · ' + d.summary.count + ' clients</div>' +
+      '<div class="summary sticky compact"><div class="value">Today: <span id="todayTotal">' + money(shownTotal.from) + '</span> · <span id="todayCount">' + shownTotal.fromCount + '</span> clients</div>' +
       '<div class="label">' + esc(dmy(d.date)) + '</div></div>' +
       list;
     bindCards('today');
+    shownTotal.run();
   }
 
   function renderUnpaid() {
@@ -494,15 +630,15 @@
   }
 
   function renderVisit(id, from) {
-    document.body.classList.add('form-open');
+    showSheet(from);
     if (!id) { drawVisitForm(blankVisit(), 'today'); return; }
     const local = findLocal(realId(id));
     if (local) { drawVisitForm(JSON.parse(JSON.stringify(local)), from); return; }
     // not in the local lists (e.g. an old link): load it
-    $view.innerHTML = skeleton(3);
+    $sheetBody.innerHTML = skeleton(3);
     api('visit', { id: realId(id) })
       .then((v) => { if (state.route === 'visit') drawVisitForm(v, from); })
-      .catch((e) => { $view.innerHTML = '<div class="empty">' + esc(e.message) + '</div>'; });
+      .catch((e) => { $sheetBody.innerHTML = '<div class="empty">' + esc(e.message) + '</div>'; });
   }
 
   function drawVisitForm(visit, from) {
@@ -514,6 +650,11 @@
       discount: visit.discount, notes: visit.notes
     };
     const isNew = !!visit.isNew;
+    // the list this visit was opened from, for swiping to the previous / next client
+    const siblings = (backTo === 'unpaid' ? (data.unpaid && data.unpaid.visits) : (data.today && data.today.visits)) || [];
+    const sibIndex = isNew ? -1 : siblings.findIndex((v) => realId(v.id) === realId(visit.id));
+    const prevVisit = sibIndex > 0 ? siblings[sibIndex - 1] : null;
+    const nextVisit = sibIndex >= 0 && sibIndex < siblings.length - 1 ? siblings[sibIndex + 1] : null;
     const services = data.ref.prices.map((p) => p.service);
     draft.services.forEach((s) => { if (!services.includes(s)) services.push(s); });
 
@@ -540,14 +681,17 @@
     const PAYMENTS_FIRST = PAYMENTS_HTML + SERVICES_HTML;
 
     // name + date live in the top bar (where "Beauty by Limor" is); tap them to edit
-    $topForm.innerHTML =
-      '<button class="icon-btn back-btn" id="back" aria-label="Back"><svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 18l-6-6 6-6"/></svg></button>' +
+    $sheetHead.innerHTML =
+      '<button class="icon-btn back-btn" id="back" aria-label="Close"><svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg></button>' +
       '<div class="title-block">' +
       '<input type="text" id="fName" class="title-input" dir="auto" aria-label="Client name" value="' + esc(draft.name) + '" placeholder="New client name" autocomplete="off">' +
-      '<input type="date" id="fDate" class="date-input" aria-label="Date" value="' + esc(draft.date) + '">' +
-      '</div>';
+      '<div class="date-row"><input type="date" id="fDate" class="date-input" aria-label="Date" value="' + esc(draft.date) + '">' +
+      (sibIndex >= 0 && siblings.length > 1 ? '<span class="pos" aria-label="Client ' + (sibIndex + 1) + ' of ' + siblings.length + '">' + (sibIndex + 1) + ' of ' + siblings.length + '</span>' : '') +
+      '</div></div>';
 
-    $view.innerHTML =
+    $sheetBody.innerHTML =
+      // everything that slides when you swipe sits in .swipe-pane (the Save bar stays put)
+      '<div class="swipe-pane">' +
       // opened from Unpaid → payments come first, services below
       (backTo === 'unpaid' ? PAYMENTS_FIRST : SERVICES_FIRST) +
       EXTRAS_HTML +
@@ -557,9 +701,8 @@
           '<button class="btn danger" id="removeClient">Remove client (empty this row)</button>' +
           '<button class="btn secondary" id="deleteVisit" style="color:var(--red)">Delete row permanently</button></div>'
         : '') +
-
-      '<div class="save-bar"><div class="inner"><div class="cost" id="liveCost"></div>' +
-      '<button class="btn" id="saveBtn">Save</button></div></div>';
+      '</div>';
+    $sheetFoot.innerHTML = '<div class="cost" id="liveCost"></div><button class="btn" id="saveBtn">Save</button>';
 
     const $ = (sel) => document.querySelector(sel); // ids are unique; name/date are in the top bar
     const show = (el, on) => el.classList.toggle('hidden', !on);
@@ -602,6 +745,23 @@
       show($('#wDiscount'), s.length > 0);
       $('#liveCost').textContent = s.length ? money(calcCost(draft)) : '—';
       drawPayments();
+      previewTotal();
+    }
+
+    // the daily total above the sheet climbs as services are picked (and drops back if you close without saving)
+    function previewTotal() {
+      if (!sheet.open || sheet.under !== 'today' || !data.today || !document.getElementById('todayTotal')) return;
+      const today = localToday();
+      let total = data.today.summary.total, count = data.today.summary.count;
+      if (isNew || dirty()) {
+        const saved = data.today.visits.find((v) => realId(v.id) === realId(visit.id));
+        if (saved) { total -= saved.cost; count -= 1; }
+        if (draft.date === today && (draft.name.trim() || draft.services.length)) {
+          total += draft.services.length ? calcCost(draft) : 0;
+          count += 1;
+        }
+      }
+      countTo(total, count, data.today.date).run();
     }
 
     // cost to use for the balance: live (unsaved edits) or the stored cost (unchanged visit)
@@ -821,6 +981,77 @@
     drawProducts();
     update();
     initial = JSON.stringify(draft);
+    setupSwipe();
+    $sheetBody.scrollTop = 0;
+    sheet.id = visit.id;
+    state.formPreview = () => { if (state.form === formToken) previewTotal(); };
+    // a client not drawn in the list yet (just added): re-draw the list first, then line up its card
+    const inList = Array.prototype.some.call($view.querySelectorAll('.card[data-id]'), (c) => realId(c.dataset.id) === realId(visit.id));
+    if (!isNew && !inList) refreshUnderlay(); else placeStrip(true);
+
+    // ── swipe left / right between clients ──
+    function setupSwipe() {
+      const pane = $sheetBody.querySelector('.swipe-pane');
+      if (!pane || (!prevVisit && !nextVisit)) return;
+      let sx = null, sy = 0, t0 = 0, pid = null, decided = false, dragging = false, suppressClick = false;
+      const reset = () => { sx = null; pid = null; decided = false; dragging = false; };
+
+      pane.addEventListener('pointerdown', (e) => {
+        if (e.pointerType === 'mouse' && e.button !== 0) return;
+        if (e.target.closest('input, textarea, select')) return; // let text selection work
+        sx = e.clientX; sy = e.clientY; t0 = performance.now(); pid = e.pointerId; decided = false; dragging = false;
+      });
+      pane.addEventListener('pointermove', (e) => {
+        if (sx === null || e.pointerId !== pid) return;
+        const dx = e.clientX - sx, dy = e.clientY - sy;
+        if (!decided) {
+          if (Math.abs(dx) < 8 && Math.abs(dy) < 8) return;
+          decided = true;
+          dragging = Math.abs(dx) > Math.abs(dy) * 1.2; // mostly sideways = swipe, otherwise normal scrolling
+          if (!dragging) { reset(); return; }
+          try { pane.setPointerCapture(pid); } catch (err) { /* ignore */ }
+        }
+        const target = dx < 0 ? nextVisit : prevVisit;
+        pane.style.transform = 'translateX(' + (target ? dx : dx * 0.25) + 'px)'; // resist at the ends
+      });
+      const end = async (e) => {
+        if (sx === null || e.pointerId !== pid) return;
+        const wasDragging = dragging, dx = e.clientX - sx, ms = performance.now() - t0;
+        reset();
+        if (!wasDragging) return;
+        suppressClick = true; // the finger lifting after a swipe is not a tap on a chip
+        setTimeout(() => { suppressClick = false; }, 0); // …but the next real tap is
+        const target = dx < 0 ? nextVisit : prevVisit;
+        const W = pane.offsetWidth;
+        const far = Math.abs(dx) > W * 0.25 || Math.abs(dx) / Math.max(ms, 1) > 0.5;
+        if (!target || !far) { springBack(dx); return; }
+        if (dirty() && !(await confirmSheet('Discard changes?', 'Your changes to this visit have not been saved.', 'Discard', true))) { springBack(dx); return; }
+        const dir = dx < 0 ? 1 : -1;
+        await pane.animate([{ transform: 'translateX(' + dx + 'px)' }, { transform: 'translateX(' + (-dir * W) + 'px)' }],
+          { duration: reduceMotion ? 1 : 150, easing: 'ease-in', fill: 'forwards' }).finished;
+        showSibling(target, dir);
+      };
+      pane.addEventListener('pointerup', end);
+      pane.addEventListener('pointercancel', (e) => { if (e.pointerId === pid) { const was = dragging; reset(); if (was) springBack(0); } });
+      pane.addEventListener('click', (e) => { if (suppressClick) { e.stopPropagation(); e.preventDefault(); suppressClick = false; } }, true);
+
+      function springBack(dx) {
+        pane.animate([{ transform: 'translateX(' + dx + 'px)' }, { transform: 'translateX(0)' }],
+          { duration: reduceMotion ? 1 : 220, easing: 'cubic-bezier(0.22,1,0.36,1)' });
+        pane.style.transform = '';
+      }
+    }
+
+    function showSibling(target, dir) {
+      state.morphId = target.id; // going back lands on this client's card
+      history.replaceState(null, '', '#visit/' + encodeURIComponent(target.id) + '?from=' + backTo);
+      drawVisitForm(JSON.parse(JSON.stringify(target)), backTo);
+      if (reduceMotion) return;
+      const W = $sheetBody.offsetWidth;
+      const ease = { duration: 240, easing: 'cubic-bezier(0.22,1,0.36,1)' };
+      $sheetBody.querySelector('.swipe-pane').animate([{ transform: 'translateX(' + (dir * W) + 'px)' }, { transform: 'translateX(0)' }], ease);
+      $sheetHead.querySelector('.title-block').animate([{ opacity: 0, transform: 'translateX(' + (dir * 24) + 'px)' }, { opacity: 1, transform: 'translateX(0)' }], ease);
+    }
   }
 
   // ───────────── router ─────────────
@@ -844,33 +1075,37 @@
     const from = new URLSearchParams(query || '').get('from');
     const parts = path.split('/');
     const name = parts[0];
+    if (!['today', 'unpaid', 'prices', 'visit', 'new'].includes(name)) { location.hash = '#today'; return; }
+    const isSheet = name === 'visit' || name === 'new';
+    const under = isSheet ? (name === 'new' ? 'today' : (from === 'unpaid' ? 'unpaid' : 'today')) : name;
     state.route = name;
     state.form = null;
-    document.body.classList.toggle('form-open', name === 'visit' || name === 'new');
-    document.querySelectorAll('.tabbar a').forEach((a) => a.classList.toggle('active', a.dataset.tab === name));
+    state.formPreview = null;
+    document.querySelectorAll('.tabbar a').forEach((a) => a.classList.toggle('active', a.dataset.tab === under));
     $modalRoot.innerHTML = '';
-    window.scrollTo(0, 0);
 
-    if (name === 'today') renderToday();
-    else if (name === 'unpaid') renderUnpaid();
-    else if (name === 'prices') renderPrices();
-    else if (name === 'visit') renderVisit(decodeURIComponent(parts[1] || ''), from);
-    else if (name === 'new') renderVisit(null, 'today');
-    else { location.hash = '#today'; return; }
+    if (!isSheet) {
+      if (sheet.open) hideSheet(sheet.dragOffset); else window.scrollTo(0, 0);
+      sheet.dragOffset = 0;
+      state.underlay = name;
+      if (name === 'today') renderToday();
+      else if (name === 'unpaid') renderUnpaid();
+      else renderPrices();
+    } else {
+      // the list stays where it is; only draw it if it isn't the one on screen
+      if (state.underlay !== under || !$view.querySelector('.summary')) {
+        state.underlay = under;
+        if (under === 'unpaid') renderUnpaid(); else renderToday();
+      }
+      renderVisit(name === 'new' ? null : decodeURIComponent(parts[1] || ''), under);
+    }
 
     // quietly refresh in the background when the data is getting old
     if (['today', 'unpaid', 'prices'].includes(name) && Date.now() - (data.syncedAt || 0) > STALE_MS) scheduleSync(0);
   }
 
   $refresh.onclick = () => { if (data) sync(true); };
-  // only opening / closing a client animates (the name morph); tab switches stay instant
-  const isFormHash = (h) => /^#(visit|new)/.test(h || '');
-  let lastHash = location.hash;
-  window.addEventListener('hashchange', () => {
-    const morph = isFormHash(lastHash) !== isFormHash(location.hash);
-    lastHash = location.hash;
-    if (morph) withTransition(route); else route();
-  });
+  window.addEventListener('hashchange', route);
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'visible' && data) scheduleSync(0);
   });

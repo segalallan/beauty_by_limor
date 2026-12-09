@@ -289,3 +289,45 @@ body.form-open .chip { padding: 7px 12px; }
 ::view-transition-old(client-name), ::view-transition-new(client-name) { height: 100%; object-fit: none; object-position: left center; }
 /* everything else switches instantly; only the name moves */
 ::view-transition-old(root), ::view-transition-new(root) { animation: none; }
+
+/* the climbing total keeps its width steady while the digits change */
+.summary.compact .value { font-variant-numeric: tabular-nums; }
+
+/* swiping between clients on the visit screen */
+body.form-open .view { touch-action: pan-y; overflow-x: hidden; }
+.swipe-pane { will-change: transform; }
+.date-row { display: flex; align-items: center; gap: 10px; }
+.date-row .pos { font-size: 12px; color: var(--muted); white-space: nowrap; }
+
+/* ── visit sheet (slides up over the list) ── */
+.sheet-layer { display: none; }
+.sheet-layer.open { display: block; }
+body.sheet-open { overflow: hidden; }
+.sheet-catch { position: fixed; left: 0; right: 0; top: var(--topbar-h, 61px); height: calc(var(--sheet-top, 200px) - var(--topbar-h, 61px)); z-index: 29; }
+.visit-sheet {
+  position: fixed; left: 0; right: 0; bottom: 0; top: var(--sheet-top, 200px); z-index: 30;
+  display: flex; flex-direction: column; max-width: 640px; margin: 0 auto;
+  background: var(--bg); border-radius: 18px 18px 0 0; border: 1px solid var(--line); border-bottom: 0;
+  box-shadow: 0 -10px 30px rgba(29, 26, 23, .14);
+  transition: top .3s cubic-bezier(.22, 1, .36, 1);
+}
+.sheet-layer.instant .visit-sheet, .sheet-layer.instant .sheet-catch { transition: none; }
+body.sheet-full .visit-sheet { top: var(--topbar-h, 61px); }
+.sheet-grab { flex: none; height: 20px; display: flex; align-items: center; justify-content: center; touch-action: none; cursor: grab; }
+.sheet-grab span { width: 38px; height: 5px; border-radius: 3px; background: #d8ccbd; }
+.sheet-head { flex: none; display: flex; align-items: center; gap: 2px; padding: 0 12px 8px 6px; touch-action: none; }
+.sheet-body { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 0 14px 14px; touch-action: pan-y; -webkit-overflow-scrolling: touch; }
+.sheet-foot { flex: none; display: flex; align-items: center; gap: 10px; padding: 10px 14px calc(10px + var(--safe-bottom)); border-top: 1px solid var(--line); background: var(--bg); }
+.sheet-foot .cost { font-weight: 700; font-size: 18px; min-width: 86px; }
+.visit-sheet .group { margin-bottom: 10px; }
+.visit-sheet .field { padding: 10px 0; }
+.visit-sheet .chips { gap: 6px; }
+.visit-sheet .chip { padding: 7px 12px; }
+
+/* the list behind: the open client is highlighted, the rest dimmed */
+.cards { position: relative; transition: transform .3s cubic-bezier(.22, 1, .36, 1); }
+body.sheet-open .cards .card { transition: opacity .2s; }
+body.sheet-open .cards .card:not(.current) { opacity: 0; pointer-events: none; }
+body.sheet-open .cards .card.current { border-color: var(--ink); box-shadow: 0 0 0 1px var(--ink); }
+.swipe-pane, .sheet-head, .sheet-grab { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
+.swipe-pane input, .swipe-pane textarea, .sheet-head input { -webkit-user-select: text; user-select: text; }
