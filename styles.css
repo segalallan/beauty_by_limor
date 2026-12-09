@@ -239,3 +239,53 @@ body.form-open .tabbar, body.login-open .tabbar, body.login-open .topbar { displ
 }
 .summary.compact .value { flex: 1; min-width: 0; margin: 0; font-size: 17px; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .summary.compact .label { flex: none; font-size: 12px; }
+
+/* ── visit screen: name + date in the top bar ── */
+.topbar-form { display: none; flex: 1; min-width: 0; align-items: center; gap: 2px; margin-left: -8px; }
+body.form-open .brand { display: none; }
+body.form-open .topbar-form { display: flex; }
+.title-block { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.title-input {
+  view-transition-name: client-name;
+  width: 100%; border: 0; border-bottom: 1px solid transparent; background: transparent; outline: none;
+  font-size: 19px; font-weight: 650; padding: 1px 0; border-radius: 0;
+}
+.title-input:focus { border-bottom-color: var(--ink); }
+.title-input::placeholder { color: var(--muted); font-weight: 500; }
+.date-input {
+  align-self: flex-start; border: 0; background: transparent; outline: none; padding: 0;
+  font-size: 13px; color: var(--muted); min-height: 18px;
+}
+.date-input::-webkit-calendar-picker-indicator { opacity: .5; }
+
+/* tighter form so services + payments fit with little scrolling */
+body.form-open .view { padding-top: 10px; }
+body.form-open .group { margin-bottom: 10px; }
+body.form-open .field { padding: 10px 0; }
+body.form-open .chips { gap: 6px; }
+body.form-open .chip { padding: 7px 12px; }
+
+/* payments block */
+.pay-group { padding: 10px 14px 12px; }
+.pay-head { display: flex; align-items: center; justify-content: space-between; }
+.pay-head .flabel { font-size: 13px; color: var(--muted); }
+.pay-sum { display: flex; gap: 18px; font-size: 15px; margin: 6px 0 8px; }
+.pay-sum b { font-weight: 700; }
+.pay-group .pay-item { padding: 8px 0; }
+.pay-group .pay-item .d { margin-inline-start: 6px; }
+.pay-add { margin-top: 6px; padding: 10px 14px; font-size: 15px; }
+
+/* folded "Discount & notes" */
+.extras { padding: 0 14px; }
+.extras summary { padding: 12px 0; font-size: 14px; color: var(--muted); cursor: pointer; list-style: none; display: flex; align-items: center; gap: 8px; }
+.extras summary::-webkit-details-marker { display: none; }
+.extras summary::before { content: '›'; font-size: 18px; line-height: 1; transition: transform .15s; }
+.extras[open] summary::before { transform: rotate(90deg); }
+.extras-hint { font-size: 12px; opacity: .7; }
+.extras .field:first-of-type { border-top: 1px solid var(--line); }
+
+/* the morph between a card's name and the top bar */
+::view-transition-group(client-name) { animation-duration: .28s; animation-timing-function: cubic-bezier(.2, .8, .2, 1); }
+::view-transition-old(client-name), ::view-transition-new(client-name) { height: 100%; object-fit: none; object-position: left center; }
+/* everything else switches instantly; only the name moves */
+::view-transition-old(root), ::view-transition-new(root) { animation: none; }

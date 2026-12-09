@@ -20,6 +20,9 @@
   const $modalRoot = document.getElementById('modalRoot');
   const $toast = document.getElementById('toast');
   const $refresh = document.getElementById('refreshBtn');
+  const $topForm = document.createElement('div');
+  $topForm.className = 'topbar-form';
+  $refresh.parentNode.insertBefore($topForm, $refresh);
 
   // ───────────── storage (wrapped: storage can fail in private mode) ─────────────
   const store = {
@@ -365,7 +368,32 @@
 
   function bindCards(from) {
     $view.querySelectorAll('.card[data-id]').forEach((c) => {
-      c.onclick = () => { location.hash = '#visit/' + encodeURIComponent(c.dataset.id) + '?from=' + from; };
+      c.onclick = () => {
+        // the tapped name will morph into the top bar
+        const nameEl = c.querySelector('.card-name');
+        if (nameEl) nameEl.style.viewTransitionName = 'client-name';
+        state.morphId = c.dataset.id;
+        location.hash = '#visit/' + encodeURIComponent(c.dataset.id) + '?from=' + from;
+      };
+    });
+    // coming back from a visit: its card is where the top-bar name morphs back to
+    if (state.morphId && morphing) {
+      const card = Array.prototype.find.call($view.querySelectorAll('.card[data-id]'), (x) => realId(x.dataset.id) === realId(state.morphId));
+      const nameEl = card && card.querySelector('.card-name');
+      if (nameEl) nameEl.style.viewTransitionName = 'client-name';
+    }
+  }
+
+  // ───────────── screen transitions ─────────────
+  let morphing = false;
+  const reduceMotion = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  function withTransition(fn) {
+    if (!document.startViewTransition || reduceMotion) { fn(); return; }
+    morphing = true;
+    const t = document.startViewTransition(() => { fn(); });
+    t.finished.finally(() => {
+      morphing = false;
+      document.querySelectorAll('.card-name').forEach((n) => { n.style.viewTransitionName = ''; });
     });
   }
 
@@ -498,26 +526,31 @@
       '<div class="field" id="wDesign"><label for="fDesign">Design fee (₪)</label><input type="number" inputmode="decimal" id="fDesign" value="' + (draft.designFee || 0) + '"></div>' +
       '<div class="field" id="wFixes"><label for="fFixes">Number of fixes</label><input type="number" inputmode="numeric" id="fFixes" value="' + (draft.fixes || 1) + '"></div>' +
       '<div class="field" id="wTip"><label for="fTip">Tip (₪)</label><input type="number" inputmode="decimal" id="fTip" value="' + (draft.tip || '') + '"></div>' +
+      '</div>';
+    // rarely used → folded away (opens by itself when it has something in it)
+    const hasExtras = !!(draft.notes || Number(draft.discount));
+    const EXTRAS_HTML =
+      '<details class="group extras"' + (hasExtras ? ' open' : '') + '><summary>Discount &amp; notes' +
+      (hasExtras ? '' : '<span class="extras-hint">optional</span>') + '</summary>' +
       '<div class="field" id="wDiscount"><label for="fDiscount">Discount (₪)</label><input type="number" inputmode="decimal" id="fDiscount" value="' + (draft.discount || '') + '"></div>' +
       '<div class="field"><label for="fNotes">Notes</label><textarea id="fNotes" dir="auto">' + esc(draft.notes) + '</textarea></div>' +
-      '</div>';
-    const PAYMENTS_HTML =
-      '<div class="section-title">Payments</div>' +
-      '<div class="group" id="payGroup"></div>';
+      '</details>';
+    const PAYMENTS_HTML = '<div class="group pay-group" id="payGroup"></div>';
     const SERVICES_FIRST = SERVICES_HTML + PAYMENTS_HTML;
-    const PAYMENTS_FIRST = PAYMENTS_HTML + '<div class="section-title">Services</div>' + SERVICES_HTML;
+    const PAYMENTS_FIRST = PAYMENTS_HTML + SERVICES_HTML;
+
+    // name + date live in the top bar (where "Beauty by Limor" is); tap them to edit
+    $topForm.innerHTML =
+      '<button class="icon-btn back-btn" id="back" aria-label="Back"><svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 18l-6-6 6-6"/></svg></button>' +
+      '<div class="title-block">' +
+      '<input type="text" id="fName" class="title-input" dir="auto" aria-label="Client name" value="' + esc(draft.name) + '" placeholder="New client name" autocomplete="off">' +
+      '<input type="date" id="fDate" class="date-input" aria-label="Date" value="' + esc(draft.date) + '">' +
+      '</div>';
 
     $view.innerHTML =
-      '<div class="form-header"><button class="icon-btn" id="back" aria-label="Back"><svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 18l-6-6 6-6"/></svg></button>' +
-      '<h1>' + (isNew ? 'New client' : 'Edit visit') + '</h1></div>' +
-
-      '<div class="group">' +
-      '<div class="field"><label for="fName">Name</label><input type="text" id="fName" dir="auto" value="' + esc(draft.name) + '" placeholder="Client name"></div>' +
-      '<div class="field"><label for="fDate">Date</label><input type="date" id="fDate" value="' + esc(draft.date) + '"></div>' +
-      '</div>' +
-
       // opened from Unpaid → payments come first, services below
       (backTo === 'unpaid' ? PAYMENTS_FIRST : SERVICES_FIRST) +
+      EXTRAS_HTML +
 
       (!isNew
         ? '<div class="section-title">Remove</div><div class="stack">' +
@@ -528,7 +561,7 @@
       '<div class="save-bar"><div class="inner"><div class="cost" id="liveCost"></div>' +
       '<button class="btn" id="saveBtn">Save</button></div></div>';
 
-    const $ = (sel) => $view.querySelector(sel);
+    const $ = (sel) => document.querySelector(sel); // ids are unique; name/date are in the top bar
     const show = (el, on) => el.classList.toggle('hidden', !on);
 
     function drawProducts() {
@@ -583,17 +616,16 @@
         cost: currentCost(), costBlank: draft.services.length === 0, payments: visit.payments
       }));
       g.innerHTML =
-        '<div class="pay-list">' +
+        '<div class="pay-head"><span class="flabel">Payments</span>' +
+        '<span class="pill ' + statusClass(preview.status) + '">' + preview.status + '</span></div>' +
+        '<div class="pay-sum"><span>Paid <b>' + money(preview.totalPaid) + '</b></span>' +
+        '<span>Left <b class="' + (preview.balance > 0 ? 'partial' : 'paid') + '">' + money(preview.balance) + '</b></span></div>' +
         (visit.payments.length
-          ? visit.payments.map((p) =>
-              '<button class="pay-item" data-pid="' + esc(p.id) + '"><div><div class="m">' + esc(p.method) + '</div><div class="d">' + esc(dmy(p.date)) + '</div></div><div class="m">' + money(p.amount) + '</div></button>'
-            ).join('')
-          : '<div class="hint">No payments yet.</div>') +
-        '</div>' +
-        '<div class="totals"><span class="muted">Total paid</span><span>' + money(preview.totalPaid) + '</span>' +
-        '<span class="muted">Balance</span><span class="big ' + (preview.balance > 0 ? 'partial' : 'paid') + '">' + money(preview.balance) + '</span>' +
-        '<span class="muted">Status</span><span><span class="pill ' + statusClass(preview.status) + '">' + preview.status + '</span></span></div>' +
-        '<div style="padding-bottom:12px"><button class="btn secondary" id="addPay">+ Add payment</button></div>';
+          ? '<div class="pay-list">' + visit.payments.map((p) =>
+              '<button class="pay-item" data-pid="' + esc(p.id) + '"><span><span class="m">' + esc(p.method) + '</span> <span class="d">' + esc(dmy(p.date)) + '</span></span><span class="m">' + money(p.amount) + '</span></button>'
+            ).join('') + '</div>'
+          : '') +
+        '<button class="btn secondary pay-add" id="addPay">+ Add payment</button>';
       g.querySelectorAll('[data-pid]').forEach((b) => {
         b.onclick = () => paymentSheet(visit.payments.find((p) => p.id === b.dataset.pid));
       });
@@ -831,7 +863,14 @@
   }
 
   $refresh.onclick = () => { if (data) sync(true); };
-  window.addEventListener('hashchange', route);
+  // only opening / closing a client animates (the name morph); tab switches stay instant
+  const isFormHash = (h) => /^#(visit|new)/.test(h || '');
+  let lastHash = location.hash;
+  window.addEventListener('hashchange', () => {
+    const morph = isFormHash(lastHash) !== isFormHash(location.hash);
+    lastHash = location.hash;
+    if (morph) withTransition(route); else route();
+  });
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'visible' && data) scheduleSync(0);
   });
