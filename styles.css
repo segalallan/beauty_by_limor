@@ -331,3 +331,16 @@ body.sheet-open .cards .card:not(.current) { opacity: 0; pointer-events: none; }
 body.sheet-open .cards .card.current { border-color: var(--ink); box-shadow: 0 0 0 1px var(--ink); }
 .swipe-pane, .sheet-head, .sheet-grab { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
 .swipe-pane input, .swipe-pane textarea, .sheet-head input { -webkit-user-select: text; user-select: text; }
+
+/* save progress now lives inside the top bar: the text covers "Beauty by Limor" while saving,
+   the progress line runs along the bar's bottom edge — nothing below the bar is covered */
+.topbar .save-status {
+  position: absolute; top: var(--safe-top); bottom: 0; left: 58px; right: 56px; width: auto;
+  transform: none; border: 0; border-radius: 0; box-shadow: none; padding: 0;
+  display: flex; flex-direction: column; justify-content: center;
+  background: var(--bg); opacity: 0; transition: opacity .18s ease; z-index: 1;
+}
+.topbar .save-status.show { opacity: 1; transform: none; }
+.topbar .save-status-text { font-size: 14px; }
+.topbar .save-status-bar { position: absolute; left: -58px; right: -56px; bottom: -1px; height: 2px; margin: 0; border-radius: 0; background: transparent; }
+.topbar .save-status-bar span { border-radius: 0; }

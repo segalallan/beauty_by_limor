@@ -203,7 +203,7 @@
   $status.className = 'save-status';
   $status.setAttribute('role', 'status');
   $status.innerHTML = '<div class="save-status-text"></div><div class="save-status-bar"><span></span></div>';
-  document.body.appendChild($status);
+  document.querySelector(".topbar").appendChild($status); // lives in the top bar, so it never covers the daily total
   let statusTimer = null, stageTimer = null, opsDone = 0;
 
   function showStage(text, progress, kind) {
@@ -233,9 +233,9 @@
       const counter = total > 1 ? ' <small>(' + (opsDone + 1) + ' of ' + total + ')</small>' : '';
       const label = esc(op.label || 'Saving');
       // stage 1: request leaves the phone; stage 2: Google is writing to the sheet
-      showStage('<b>' + label + '</b>' + counter + ' · Sending to Google…', 15);
+      showStage('<b>' + label + '</b>' + counter + ' · Sending…', 15);
       clearTimeout(stageTimer);
-      stageTimer = setTimeout(() => showStage('<b>' + label + '</b>' + counter + ' · Updating the sheet…', 70), 600);
+      stageTimer = setTimeout(() => showStage('<b>' + label + '</b>' + counter + ' · Updating sheet…', 70), 600);
       try {
         const result = await api(op.action, op.payload());
         clearTimeout(stageTimer);
