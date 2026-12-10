@@ -413,3 +413,35 @@ body.sheet-open .cards .card:not(.current) { opacity: 1; pointer-events: none; }
 body.sheet-open .cards .card.current { border-color: var(--frost-edge); box-shadow: none; }
 .cards { transform: none !important; }
 .visit-sheet .chip.on, .sheet .chip.on { background: var(--ink); border-color: var(--ink); color: #fff; }
+
+/* ── "Add payment" first (from Unpaid) ── */
+.quick-pay { padding: 12px 14px 6px; }
+.qp-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.qp-title { font-size: 18px; font-weight: 650; }
+.qp-sum { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 6px; font-size: 13px; color: var(--muted); }
+.qp-services { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.quick-pay .pay-sum { margin: 6px 0 2px; }
+.quick-pay .field { border-bottom: 0; padding: 8px 0; }
+.quick-pay .field.row { padding-bottom: 10px; }
+.qp-payments { border-top: 1px solid var(--line); margin-top: 2px; }
+
+/* "Edit services": a real, pressable button */
+.btn-edit {
+  flex: none; display: inline-flex; align-items: center; gap: 6px;
+  padding: 9px 14px; border-radius: 12px; font-size: 14px; font-weight: 600; color: var(--ink);
+  background: linear-gradient(#ffffff, #fbf1f4);
+  border: 1px solid rgba(42, 31, 35, .16);
+  box-shadow: 0 1px 0 rgba(255, 255, 255, .9) inset, 0 2px 0 rgba(42, 31, 35, .10), 0 4px 10px rgba(120, 50, 75, .14);
+  transition: transform .08s ease, box-shadow .08s ease;
+}
+.btn-edit:active {
+  transform: translateY(2px);
+  box-shadow: 0 1px 0 rgba(255, 255, 255, .9) inset, 0 0 0 rgba(42, 31, 35, .10), 0 1px 3px rgba(120, 50, 75, .14);
+}
+
+/* the popup ends after the Payments block; a soft fade says "more below" */
+.visit-sheet.has-more .sheet-body {
+  -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 22px), transparent);
+  mask-image: linear-gradient(to bottom, #000 calc(100% - 22px), transparent);
+}
+.sheet-foot .cost { white-space: nowrap; min-width: 0; }

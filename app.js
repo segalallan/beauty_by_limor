@@ -150,7 +150,9 @@
     const today = localToday();
     const key = oldId || v.id;
     const prev = findLocal(key) || (v.id !== key ? findLocal(v.id) : null);
-    adjustMonth(prev ? { name: prev.name, date: prev.date, cost: prev.cost } : null, v);
+    // a visit that isn't in either list any more (e.g. just paid in full, then Google confirms) is
+    // already counted in the month line; only a brand-new visit adds to it without a previous version
+    if (prev || String(key).indexOf('tmp-') === 0) adjustMonth(prev ? { name: prev.name, date: prev.date, cost: prev.cost } : null, v);
     const strip = (list) => list.filter((x) => x.id !== key && x.id !== v.id);
     if (data.today) {
       data.today.visits = strip(data.today.visits);
@@ -554,8 +556,8 @@
     if (!d) { $view.innerHTML = skeleton(5); scheduleSync(0); return; }
     const owed = d.visits.reduce((s, v) => s + v.balance, 0);
     $view.innerHTML =
-      '<div class="summary"><div class="label">This month</div>' +
-      '<div class="value">' + esc(monthName(localToday())) + ': ' + money(d.month.total) + ' · ' + d.month.count + ' clients</div></div>' +
+      // same slim, sticky card as Today's total (the month name says it's this month)
+      '<div class="summary sticky compact month"><div class="value">' + esc(monthName(localToday())) + ': ' + money(d.month.total) + ' · ' + d.month.count + ' clients</div></div>' +
       (d.visits.length
         ? '<div class="section-title">' + d.visits.length + ' unpaid · ' + money(owed) + ' to collect</div>' +
           '<div class="cards">' + d.visits.map((v) => cardHtml(v, 'balance')).join('') + '</div>'
@@ -633,7 +635,7 @@
       .catch((e) => { $sheetBody.innerHTML = '<div class="empty">' + esc(e.message) + '</div>'; });
   }
 
-  function drawVisitForm(visit, from) {
+  function drawVisitForm(visit, from, startMode) {
     const backTo = from || 'today';
     const draft = {
       name: visit.name, date: visit.date,
@@ -642,6 +644,8 @@
       discount: visit.discount, notes: visit.notes
     };
     const isNew = !!visit.isNew;
+    // from Unpaid the popup opens on "Add payment"; "Edit services" switches to the full form
+    let mode = startMode || (backTo === 'unpaid' && !isNew ? 'pay' : 'edit');
     // the list this visit was opened from, for swiping to the previous / next client
     const siblings = (backTo === 'unpaid' ? (data.unpaid && data.unpaid.visits) : (data.today && data.today.visits)) || [];
     const sibIndex = isNew ? -1 : siblings.findIndex((v) => realId(v.id) === realId(visit.id));
@@ -670,7 +674,6 @@
       '</details>';
     const PAYMENTS_HTML = '<div class="group pay-group" id="payGroup"></div>';
     const SERVICES_FIRST = SERVICES_HTML + PAYMENTS_HTML;
-    const PAYMENTS_FIRST = PAYMENTS_HTML + SERVICES_HTML;
 
     // name + date live in the top bar (where "Beauty by Limor" is); tap them to edit
     $sheetHead.innerHTML =
@@ -691,8 +694,9 @@
     $sheetBody.innerHTML =
       // everything that slides when you swipe sits in .swipe-pane (the Save bar stays put)
       '<div class="swipe-pane">' +
-      // opened from Unpaid → payments come first, services below
-      (backTo === 'unpaid' ? PAYMENTS_FIRST : SERVICES_FIRST) +
+      '<div class="group quick-pay" id="quickPay"></div>' +
+      '<div id="editArea">' +
+      SERVICES_FIRST +
       EXTRAS_HTML +
 
       (!isNew
@@ -700,8 +704,9 @@
           '<button class="btn danger" id="removeClient">Remove client (empty this row)</button>' +
           '<button class="btn secondary" id="deleteVisit" style="color:var(--red)">Delete row permanently</button></div>'
         : '') +
-      '</div>';
-    $sheetFoot.innerHTML = '<div class="cost" id="liveCost"></div><button class="btn" id="saveBtn">Save</button>';
+      '</div></div>';
+    $sheetFoot.innerHTML = '<div class="cost" id="liveCost"></div><button class="btn" id="saveBtn">Save</button>' +
+      '<button class="btn" id="qpSave">Save payment</button>';
 
     const $ = (sel) => document.querySelector(sel); // ids are unique; name/date are in the top bar
     const show = (el, on) => el.classList.toggle('hidden', !on);
@@ -742,10 +747,105 @@
       show($('#wFixes'), s.includes('Fix'));
       show($('#wTip'), s.includes('Tip'));
       show($('#wDiscount'), s.length > 0);
-      $('#liveCost').textContent = s.length ? money(calcCost(draft)) : '—';
+      if (mode === 'edit') $('#liveCost').textContent = s.length ? money(calcCost(draft)) : '—';
       drawPayments();
       previewTotal();
+      fitPopup();
     }
+
+    /**
+     * The popup is only as tall as the name → Payments block ("Add payment" included), so the frosted
+     * list shows around it. Discount & notes and Remove are further down: scroll inside the popup.
+     */
+    function fitPopup() {
+      if (mode !== 'edit') { $sheetBody.style.maxHeight = ''; markMore(); return; }
+      const end = $('#payGroup');
+      if (!end) return;
+      // offsetTop is measured from the nearest positioned box, so add them up until the popup itself
+      let y = 0;
+      for (let el = end; el && el !== $sheet; el = el.offsetParent) y += el.offsetTop;
+      $sheetBody.style.maxHeight = Math.ceil(y - $sheetBody.offsetTop + end.offsetHeight + 12) + 'px';
+      markMore();
+    }
+    function markMore() {
+      $sheet.classList.toggle('has-more', $sheetBody.scrollTop + $sheetBody.clientHeight < $sheetBody.scrollHeight - 4);
+    }
+    $sheetBody.onscroll = markMore;
+
+    // ── "Add payment" first (opened from Unpaid) ──
+    let qpMethod = null;
+    function drawQuickPay() {
+      const q = $('#quickPay');
+      finishVisit(visit);
+      const left = Math.max(visit.balance, 0);
+      q.innerHTML =
+        '<div class="qp-head"><span class="qp-title">Add payment</span>' +
+        '<button type="button" class="btn-edit" id="editServices"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/></svg>Edit services</button></div>' +
+        '<div class="qp-sum"><span class="qp-services">' + esc(visit.services.join(', ') || 'No services yet') + ' · ' + money(visit.cost) + '</span>' +
+        '<span class="pill ' + statusClass(visit.status) + '">' + visit.status + '</span></div>' +
+        '<div class="pay-sum"><span>Paid <b>' + money(visit.totalPaid) + '</b></span><span>Left <b class="' + (visit.balance > 0 ? 'partial' : 'paid') + '">' + money(visit.balance) + '</b></span></div>' +
+        '<div class="field"><span class="flabel">Method</span><div class="chips" id="qpMethods">' +
+        data.ref.methods.map((m) => '<button type="button" class="chip' + (m === qpMethod ? ' on' : '') + '" data-v="' + esc(m) + '">' + esc(m) + '</button>').join('') +
+        '</div></div>' +
+        '<div class="field row"><div><label for="qpAmount">Amount (₪)</label><input type="number" inputmode="decimal" id="qpAmount" value="' + (left || '') + '"></div>' +
+        '<div><label for="qpDate">Date</label><input type="date" id="qpDate" value="' + esc(localToday()) + '"></div></div>' +
+        (visit.payments.length
+          ? '<div class="pay-list qp-payments">' + visit.payments.map((p) =>
+              '<button class="pay-item" data-pid="' + esc(p.id) + '"><span><span class="m">' + esc(p.method) + '</span> <span class="d">' + esc(dmy(p.date)) + '</span></span><span class="m">' + money(p.amount) + '</span></button>').join('') + '</div>'
+          : '');
+      q.querySelectorAll('#qpMethods .chip').forEach((c) => {
+        c.onclick = () => { qpMethod = c.dataset.v; q.querySelectorAll('#qpMethods .chip').forEach((x) => x.classList.toggle('on', x === c)); };
+      });
+      q.querySelectorAll('[data-pid]').forEach((b) => { b.onclick = () => paymentSheet(visit.payments.find((p) => p.id === b.dataset.pid)); });
+      $('#editServices').onclick = () => {
+        mode = 'edit';
+        applyMode();
+        if (!reduceMotion) $('#editArea').animate([{ opacity: 0, transform: 'translateY(8px)' }, { opacity: 1, transform: 'none' }], { duration: 220, easing: EASE });
+      };
+      if (mode === 'pay') $('#liveCost').textContent = visit.balance > 0 ? 'Left ' + money(visit.balance) : '';
+    }
+
+    function applyMode() {
+      const pay = mode === 'pay';
+      $('#quickPay').classList.toggle('hidden', !pay);
+      $('#editArea').classList.toggle('hidden', pay);
+      $('#saveBtn').classList.toggle('hidden', pay);
+      $('#qpSave').classList.toggle('hidden', !pay);
+      if (pay) drawQuickPay(); else update();
+      $sheetBody.scrollTop = 0;
+      fitPopup();
+    }
+
+    $('#qpSave').onclick = () => {
+      const amount = Number($('#qpAmount').value);
+      const date = $('#qpDate').value || localToday();
+      if (!qpMethod) { toast('Choose a payment method', true); return; }
+      if (!(amount > 0)) { toast('Amount must be more than 0', true); return; }
+      if (!validate()) return;
+      const committed = isNew || dirty(); // e.g. the name was changed in the header
+      const target = committed ? commitVisit() : visit;
+      const pay = { id: tempId('tmpP-'), method: qpMethod, amount, date };
+      target.payments.push(pay);
+      finishVisit(target); upsertLocal(target);
+      const visitKey = target.id;
+      enqueue({
+        action: 'savePayment', visitKey, label: 'Saving payment ' + money(amount),
+        payload: () => ({ payment: { id: idMap[pay.id] || null, visitId: realId(visitKey), method: pay.method, amount, date } }),
+        onOk: (sv, morePending) => {
+          idMap[pay.id] = sv.savedPaymentId; pay.id = sv.savedPaymentId;
+          if (!morePending) applyToOpenForm(sv, visitKey);
+        }
+      });
+      if (target.status === 'Paid') {
+        // paid in full → no longer unpaid: close and let the list update
+        toast('Paid in full');
+        location.hash = '#' + backTo;
+        return;
+      }
+      toast('Payment saved');
+      qpMethod = null;
+      if (committed) showSaved(target); else drawQuickPay();
+    };
 
     // the daily total above the sheet climbs as services are picked (and drops back if you close without saving)
     function previewTotal() {
@@ -848,7 +948,7 @@
     /** After saving visit + payment together, show the saved form (instant, no reload). */
     function showSaved(v) {
       history.replaceState(null, '', '#visit/' + encodeURIComponent(v.id) + '?from=' + backTo);
-      drawVisitForm(v, backTo);
+      drawVisitForm(v, backTo, mode);
     }
 
     function paymentSheet(p, suggested) {
@@ -897,7 +997,7 @@
             });
             close();
             toast(committed ? 'Visit and payment saved' : 'Payment saved');
-            if (committed) showSaved(target); else update();
+            if (committed) showSaved(target); else { update(); if (mode === 'pay') drawQuickPay(); }
           };
           if (p) el.querySelector('#mDelete').onclick = async () => {
             if (!(await confirmSheet('Delete this payment?', money(p.amount) + ' · ' + p.method, 'Delete', true))) return;
@@ -912,7 +1012,7 @@
               onOk: (sv, morePending) => { if (!morePending) applyToOpenForm(sv, visitKey); }
             });
             close(); toast('Payment deleted');
-            if (committed) showSaved(target); else update();
+            if (committed) showSaved(target); else { update(); if (mode === 'pay') drawQuickPay(); }
           };
         }
       );
@@ -925,6 +1025,8 @@
         visit.id = sv.id; visit.rowNumber = sv.rowNumber; visit.paid = sv.paid; visit.cost = sv.cost;
         visit.payments = sv.payments;
         drawPayments();
+        if (mode === 'pay') drawQuickPay();
+        fitPopup();
       }
     }
 
@@ -980,6 +1082,7 @@
     drawProducts();
     update();
     initial = JSON.stringify(draft);
+    applyMode();
     setupSwipe();
     $sheetBody.scrollTop = 0;
     sheet.id = visit.id;
@@ -1053,7 +1156,7 @@
     function showSibling(target, dir) {
       state.morphId = target.id; // going back lands on this client's card
       history.replaceState(null, '', '#visit/' + encodeURIComponent(target.id) + '?from=' + backTo);
-      drawVisitForm(JSON.parse(JSON.stringify(target)), backTo);
+      drawVisitForm(JSON.parse(JSON.stringify(target)), backTo, mode);
       if (reduceMotion) return;
       const W = $sheetBody.offsetWidth;
       const ease = { duration: 240, easing: 'cubic-bezier(0.22,1,0.36,1)' };
