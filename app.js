@@ -279,7 +279,7 @@
     syncing = true;
     try {
       const d = await api('sync');
-      if (queueRunning || queue.length) return; // newer local changes on the way; try again after them
+      if (queueRunning || queue.length || stockWaiting()) return; // newer local changes on the way; try again after them
       data = { ref: d.ref, today: d.today, unpaid: d.unpaid, syncedAt: Date.now() };
       persist();
       // refresh the visible list (never a form, so typed text is never lost)
@@ -567,20 +567,112 @@
     bindCards('unpaid');
   }
 
+  // Prices tab: a sliding Services | Products switch at the top
+  let pricesSeg = store.get('bbl.pricesSeg') === 'products' ? 'products' : 'services';
+  const stockPending = {};   // product name → taps not sent yet (sent together after a short pause)
+  let stockTimer = null;
+
   function renderPrices() {
+    const products = data.ref.products || [];
     $view.innerHTML =
+      '<div class="seg sticky-seg" role="tablist">' +
+      '<span class="seg-pill"></span>' +
+      '<button type="button" role="tab" data-seg="services">Services</button>' +
+      '<button type="button" role="tab" data-seg="products">Products</button></div>' +
+      '<div class="seg-pages"><div class="seg-track">' +
+      // services page (unchanged)
+      '<div class="seg-page" data-page="services">' +
       '<div class="group">' +
       data.ref.prices.map((p) =>
         '<button class="pay-item" data-service="' + esc(p.service) + '"><span class="m">' + esc(p.service) + '</span><span>' + money(p.price) + '</span></button>'
       ).join('') +
       '</div>' +
       '<button class="btn secondary" id="addPrice">+ Add service</button>' +
-      '<p class="hint">A price of 0 means there is no fixed price (for example Products or Tip).</p>';
+      '<p class="hint">A price of 0 means there is no fixed price (for example Products or Tip).</p></div>' +
+      // products page
+      '<div class="seg-page" data-page="products">' +
+      (products.length
+        ? '<div class="group prod-list">' +
+          '<div class="prod-row prod-headrow"><span>Product</span><span>Code</span><span class="prod-qh">Quantity</span></div>' +
+          products.map((p, i) =>
+            '<div class="prod-row" data-pi="' + i + '">' +
+            '<span class="prod-name"><bdi>' + esc(p.name) + '</bdi>' + (p.english ? '<small>' + esc(p.english) + '</small>' : '') + '</span>' +
+            '<span class="prod-code">' + (p.code && p.code !== '0' ? esc(p.code) : '—') + '</span>' +
+            '<span class="stepper">' +
+            '<button type="button" class="step" data-d="-1" aria-label="One less">−</button>' +
+            '<b class="prod-qty' + (p.quantity <= 0 ? ' out' : '') + '">' + p.quantity + '</b>' +
+            '<button type="button" class="step" data-d="1" aria-label="One more">+</button></span></div>'
+          ).join('') + '</div>' +
+          '<p class="hint">Changes go straight to the Quantity column in the sheet.</p>'
+        : '<div class="empty">No products in the sheet yet.</div>') +
+      '</div></div></div>';
+
+    const seg = $view.querySelector('.seg'), pages = $view.querySelector('.seg-pages'), track = $view.querySelector('.seg-track');
+    function show(which, animate) {
+      pricesSeg = which; store.set('bbl.pricesSeg', which);
+      seg.classList.toggle('right', which === 'products');
+      seg.querySelectorAll('[data-seg]').forEach((b) => { b.classList.toggle('on', b.dataset.seg === which); b.setAttribute('aria-selected', b.dataset.seg === which); });
+      track.classList.toggle('no-anim', !animate);
+      track.style.transform = which === 'products' ? 'translateX(-50%)' : 'none';
+      const page = track.querySelector('[data-page="' + which + '"]');
+      pages.style.height = page.offsetHeight + 'px';
+      track.querySelectorAll('.seg-page').forEach((pg) => { pg.inert = pg !== page; });
+    }
+    seg.querySelectorAll('[data-seg]').forEach((b) => { b.onclick = () => { if (b.dataset.seg !== pricesSeg) show(b.dataset.seg, true); }; });
+    show(pricesSeg, false);
+
+    // swipe left / right between the two pages
+    let sx = null, sy = 0;
+    pages.addEventListener('pointerdown', (e) => { sx = e.clientX; sy = e.clientY; });
+    pages.addEventListener('pointerup', (e) => {
+      if (sx === null) return;
+      const dx = e.clientX - sx, dy = e.clientY - sy; sx = null;
+      if (Math.abs(dx) > 60 && Math.abs(dx) > Math.abs(dy) * 1.5) show(dx < 0 ? 'products' : 'services', true);
+    });
+
     $view.querySelectorAll('[data-service]').forEach((b) => {
       b.onclick = () => editPrice(data.ref.prices.find((p) => p.service === b.dataset.service));
     });
     document.getElementById('addPrice').onclick = () => editPrice(null);
+
+    $view.querySelectorAll('.prod-row[data-pi] .step').forEach((b) => {
+      b.onclick = () => {
+        const row = b.closest('.prod-row'), p = products[Number(row.dataset.pi)];
+        const d = Number(b.dataset.d);
+        if (d < 0 && p.quantity <= 0) return;
+        p.quantity += d;
+        const q = row.querySelector('.prod-qty');
+        q.textContent = p.quantity; q.classList.toggle('out', p.quantity <= 0);
+        q.classList.remove('bump'); void q.offsetWidth; q.classList.add('bump');
+        persist();
+        stockPending[p.name] = (stockPending[p.name] || 0) + d;
+        clearTimeout(stockTimer);
+        stockTimer = setTimeout(flushStock, 700); // quick taps are sent as one change
+      };
+    });
   }
+
+  function flushStock() {
+    clearTimeout(stockTimer); stockTimer = null;
+    Object.keys(stockPending).forEach((name) => {
+      const delta = stockPending[name]; delete stockPending[name];
+      if (!delta) return;
+      enqueue({
+        action: 'adjustStock', label: 'Updating stock',
+        payload: () => ({ name, delta }),
+        onOk: (r) => {
+          // take the sheet's number unless more taps for this product are still on the way
+          if (stockPending[name] || queue.some((q) => q.action === 'adjustStock' && q.stockName === name)) return;
+          const p = (data.ref.products || []).find((x) => x.name === name);
+          if (!p || !r || typeof r.quantity !== 'number' || p.quantity === r.quantity) return;
+          p.quantity = r.quantity; persist();
+          if (state.route === 'prices' && !$modalRoot.children.length) renderPrices();
+        },
+        stockName: name
+      });
+    });
+  }
+  function stockWaiting() { return stockTimer !== null; }
 
   function editPrice(p) {
     openSheet(
@@ -614,6 +706,42 @@
         }
       }
     );
+  }
+
+  // ───────────── payment method tiles (icon above the name, 3 per row) ─────────────
+  const MI = (d) => '<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + d + '</svg>';
+  const METHOD_ICONS = {
+    cash: MI('<rect x="2.5" y="6" width="19" height="12" rx="2"/><circle cx="12" cy="12" r="2.6"/><path d="M6 9.5v.01M18 14.5v.01"/>'),
+    paybox: MI('<path d="M19 7V5.5A1.5 1.5 0 0 0 17.5 4h-12A2.5 2.5 0 0 0 3 6.5v11A2.5 2.5 0 0 0 5.5 20h13a1.5 1.5 0 0 0 1.5-1.5V15"/><path d="M3 6.5A2.5 2.5 0 0 0 5.5 9H20v6h-4a3 3 0 0 1 0-6"/>'),
+    bit: MI('<rect x="6.5" y="2.5" width="11" height="19" rx="2.5"/><path d="M11 18.5h2"/>'),
+    gift: MI('<rect x="3.5" y="8.5" width="17" height="4" rx="1"/><path d="M5 12.5V20h14v-7.5M12 8.5V20"/><path d="M12 8.5C10.5 4 6.5 4.5 7.5 7c.5 1.2 2.5 1.5 4.5 1.5zM12 8.5c1.5-4.5 5.5-4 4.5-1.5-.5 1.2-2.5 1.5-4.5 1.5z"/>'),
+    bank: MI('<path d="M3 9.5 12 4l9 5.5"/><path d="M5 10v7M9.5 10v7M14.5 10v7M19 10v7"/><path d="M3 20h18"/>'),
+    card: MI('<rect x="2.5" y="5.5" width="19" height="13" rx="2"/><path d="M2.5 10h19M6 15h4"/>'),
+    other: MI('<circle cx="12" cy="12" r="8.5"/><path d="M14.8 9.5c-.5-1-1.6-1.5-2.8-1.5-1.7 0-2.8.9-2.8 2s1 1.7 2.8 2 2.8.9 2.8 2-1.1 2-2.8 2c-1.2 0-2.3-.5-2.8-1.5M12 6.5V8M12 16v1.5"/>')
+  };
+  function methodIcon(m) {
+    const k = String(m).toLowerCase();
+    if (k.includes('cash')) return METHOD_ICONS.cash;
+    if (k.includes('paybox')) return METHOD_ICONS.paybox;
+    if (k.includes('gift')) return METHOD_ICONS.gift;
+    if (k.includes('bit')) return METHOD_ICONS.bit;
+    if (k.includes('bank') || k.includes('transfer')) return METHOD_ICONS.bank;
+    if (k.includes('card') || k.includes('credit')) return METHOD_ICONS.card;
+    return METHOD_ICONS.other;
+  }
+  function methodTiles(id, selected) {
+    return '<div class="mgrid" id="' + id + '" role="radiogroup">' +
+      data.ref.methods.map((m) => '<button type="button" role="radio" aria-checked="' + (m === selected) + '" class="mtile' + (m === selected ? ' on' : '') + '" data-v="' + esc(m) + '">' +
+        methodIcon(m) + '<span>' + esc(m) + '</span></button>').join('') + '</div>';
+  }
+  function wireTiles(root, id, onPick) {
+    const tiles = root.querySelectorAll('#' + id + ' .mtile');
+    tiles.forEach((c) => {
+      c.onclick = () => {
+        tiles.forEach((x) => { x.classList.toggle('on', x === c); x.setAttribute('aria-checked', x === c); });
+        onPick(c.dataset.v);
+      };
+    });
   }
 
   // ───────────── visit form ─────────────
@@ -809,9 +937,7 @@
         '<div class="qp-sum"><span class="qp-services">' + esc(n.services.join(', ') || 'No services yet') + ' · ' + money(n.cost) + '</span>' +
         '<span class="pill ' + statusClass(visit.status) + '">' + visit.status + '</span></div>' +
         '<div class="pay-sum"><span>Paid <b>' + money(visit.totalPaid) + '</b></span><span>Left <b id="qpLeft" class="' + (n.left > 0 ? 'partial' : 'paid') + '">' + money(n.left) + '</b></span></div>' +
-        '<div class="field"><span class="flabel">Method</span><div class="chips" id="qpMethods">' +
-        data.ref.methods.map((m) => '<button type="button" class="chip' + (m === qpMethod ? ' on' : '') + '" data-v="' + esc(m) + '">' + esc(m) + '</button>').join('') +
-        '</div></div>' +
+        '<div class="field"><span class="flabel">Method</span>' + methodTiles('qpMethods', qpMethod) + '</div>' +
         '<div class="field row"><div><label for="qpAmount">Amount (₪)</label><input type="number" inputmode="decimal" id="qpAmount" value="' + (qpAmountTyped !== null ? qpAmountTyped : (left || '')) + '"></div>' +
         '<div><label for="qpDate">Date</label><input type="date" id="qpDate" value="' + esc(localToday()) + '"></div></div>' +
         // tip: a dashed "+ Add tip" until tapped, then an amount field
@@ -824,9 +950,7 @@
           ? '<div class="pay-list qp-payments">' + visit.payments.map((p) =>
               '<button class="pay-item" data-pid="' + esc(p.id) + '"><span><span class="m">' + esc(p.method) + '</span> <span class="d">' + esc(dmy(p.date)) + '</span></span><span class="m">' + money(p.amount) + '</span></button>').join('') + '</div>'
           : '');
-      q.querySelectorAll('#qpMethods .chip').forEach((c) => {
-        c.onclick = () => { qpMethod = c.dataset.v; q.querySelectorAll('#qpMethods .chip').forEach((x) => x.classList.toggle('on', x === c)); };
-      });
+      wireTiles(q, 'qpMethods', (v) => { qpMethod = v; });
       q.querySelectorAll('[data-pid]').forEach((b) => { b.onclick = () => paymentSheet(visit.payments.find((p) => p.id === b.dataset.pid)); });
       $('#qpAmount').oninput = (e) => { qpAmountTyped = e.target.value; };
       if ($('#addTip')) $('#addTip').onclick = () => { qpTipOpen = true; drawQuickPay(); fitPopup(); $('#qpTip').focus(); };
@@ -1008,9 +1132,7 @@
         '<h2>' + (p ? 'Edit payment' : 'Add payment') + '</h2>' +
         (isNew || dirty() ? '<p>The visit is saved together with the payment.</p>' : '') +
         '<div class="group">' +
-        '<div class="field"><span class="flabel">Method</span><div class="chips" id="mChips">' +
-        data.ref.methods.map((m) => '<button type="button" class="chip' + (m === method ? ' on' : '') + '" data-v="' + esc(m) + '">' + esc(m) + '</button>').join('') +
-        '</div></div>' +
+        '<div class="field"><span class="flabel">Method</span>' + methodTiles('mChips', method) + '</div>' +
         '<div class="field row"><div><label>Amount (₪)</label><input type="number" inputmode="decimal" id="mAmount" value="' + (p ? p.amount : (suggested || '')) + '"></div>' +
         '<div><label>Date</label><input type="date" id="mDate" value="' + esc(p ? p.date : localToday()) + '"></div></div>' +
         '</div>' +
@@ -1018,12 +1140,7 @@
         (p ? '<button class="btn danger" id="mDelete">Delete payment</button>' : '') +
         '<button class="btn secondary" id="mCancel">Cancel</button></div>',
         (el, close) => {
-          el.querySelectorAll('#mChips .chip').forEach((c) => {
-            c.onclick = () => {
-              method = c.dataset.v;
-              el.querySelectorAll('#mChips .chip').forEach((x) => x.classList.toggle('on', x === c));
-            };
-          });
+          wireTiles(el, 'mChips', (v) => { method = v; });
           el.querySelector('#mCancel').onclick = close;
           el.querySelector('#mSave').onclick = () => {
             const amount = Number(el.querySelector('#mAmount').value);
@@ -1346,6 +1463,7 @@
   $refresh.onclick = () => { if (data) sync(true); };
   window.addEventListener('hashchange', route);
   document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'hidden' && stockWaiting()) flushStock(); // send stock taps before the phone sleeps
     if (document.visibilityState === 'visible' && data) scheduleSync(0);
   });
 

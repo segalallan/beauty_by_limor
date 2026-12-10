@@ -512,3 +512,50 @@ body.sheet-open .cards .card.current { border-color: var(--frost-edge); box-shad
 /* new logo: BL mark in the top bar, full logo on the sign-in screen */
 .brand-logo { width: 38px; height: 38px; border-radius: 0; object-fit: contain; }
 .login img { width: 150px; height: auto; border-radius: 0; margin-bottom: 18px; }
+
+/* ───── Prices tab: Services | Products switch ───── */
+.seg { position: relative; display: grid; grid-template-columns: 1fr 1fr; padding: 4px; margin: 0 0 14px;
+  border-radius: 999px; background: rgba(255, 255, 255, .5); border: 1px solid var(--frost-edge);
+  -webkit-backdrop-filter: var(--frost-blur); backdrop-filter: var(--frost-blur); }
+.seg.sticky-seg { position: sticky; top: calc(var(--topbar-h, 61px) + 6px); z-index: 5; box-shadow: 0 6px 16px -10px rgba(120, 50, 75, .25); }
+.seg button { position: relative; z-index: 1; border: 0; background: none; font: inherit; font-weight: 600; font-size: 15px;
+  color: var(--muted); padding: 9px 0; border-radius: 999px; cursor: pointer; transition: color .25s; -webkit-tap-highlight-color: transparent; }
+.seg button.on { color: var(--ink); }
+.seg-pill { position: absolute; top: 4px; bottom: 4px; left: 4px; width: calc(50% - 4px); border-radius: 999px;
+  background: #fff; box-shadow: 0 2px 8px rgba(120, 50, 75, .16); transition: transform .3s cubic-bezier(.3, .8, .3, 1); }
+.seg.right .seg-pill { transform: translateX(100%); }
+.seg-pages { overflow: hidden; transition: height .3s cubic-bezier(.3, .8, .3, 1); }
+.seg-track { display: flex; align-items: flex-start; width: 200%; transition: transform .3s cubic-bezier(.3, .8, .3, 1); touch-action: pan-y; }
+.seg-track.no-anim, .seg-track.no-anim + * { transition: none; }
+.seg-page { width: 50%; flex: none; }
+
+/* products list: name · code · − qty + */
+.prod-list { padding: 4px 0; }
+.prod-row { display: grid; grid-template-columns: 1fr 48px auto; align-items: center; gap: 10px; padding: 10px 14px; border-top: 1px solid var(--line); }
+.prod-row:first-child { border-top: 0; }
+.prod-headrow { font-size: 12px; font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: .4px; padding-top: 8px; padding-bottom: 6px; }
+.prod-headrow .prod-qh { text-align: center; width: 112px; }
+.prod-name { min-width: 0; font-weight: 600; line-height: 1.25; }
+.prod-name bdi { display: block; text-align: left; }
+.prod-name small { display: block; font-weight: 400; font-size: 12.5px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.prod-code { font-size: 13px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.stepper { display: flex; align-items: center; width: 112px; justify-content: space-between; }
+.step { width: 36px; height: 36px; border-radius: 50%; border: 1px solid var(--frost-edge); background: rgba(255, 255, 255, .75);
+  color: var(--ink); font-size: 20px; line-height: 1; display: grid; place-items: center; cursor: pointer;
+  box-shadow: 0 1px 3px rgba(120, 50, 75, .12); -webkit-tap-highlight-color: transparent; }
+.step:active { transform: scale(.92); background: #fff; }
+.prod-qty { min-width: 28px; text-align: center; font-size: 17px; font-variant-numeric: tabular-nums; }
+.prod-qty.out { color: var(--red); }
+.prod-qty.bump { animation: qbump .25s ease; }
+@keyframes qbump { 40% { transform: scale(1.3); } }
+
+/* ───── payment methods: clean icon tiles, 3 per row ───── */
+.mgrid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; margin-top: 6px; }
+.mtile { display: flex; flex-direction: column; align-items: center; gap: 5px; padding: 10px 4px 9px; border-radius: 12px;
+  border: 1px solid transparent; background: transparent; color: var(--muted); font: inherit; font-size: 12.5px; line-height: 1.15;
+  cursor: pointer; -webkit-tap-highlight-color: transparent; transition: background .15s, color .15s, border-color .15s; }
+.mtile span { text-align: center; }
+.mtile:active { transform: scale(.96); }
+.mtile.on { color: var(--ink); background: rgba(255, 255, 255, .7); border-color: var(--frost-edge); font-weight: 600;
+  box-shadow: 0 2px 8px rgba(120, 50, 75, .14); }
+.mtile.on svg { stroke-width: 2; }
