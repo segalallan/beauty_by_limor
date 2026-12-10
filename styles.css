@@ -481,3 +481,23 @@ body.sheet-open .cards .card.current { border-color: var(--frost-edge); box-shad
 .visit-sheet .pay-item { border-bottom-color: rgba(255, 255, 255, .55); }
 .visit-sheet .qp-payments { border-top-color: rgba(255, 255, 255, .55); }
 .sheet-foot .btn:not(.secondary) { box-shadow: 0 8px 18px rgba(42, 31, 35, .22); }
+
+/* ── tip (Unpaid → Add payment) ── */
+.qp-add-tip {
+  display: flex; align-items: center; justify-content: center; gap: 8px; width: 100%; margin: 4px 0 10px;
+  padding: 12px; border-radius: 14px; font-size: 16px; font-weight: 600; color: var(--ink);
+  background: rgba(255, 255, 255, .12); border: 1.5px dashed rgba(42, 31, 35, .28);
+}
+.qp-add-tip:active { background: rgba(255, 255, 255, .35); }
+.qp-tip { padding: 2px 0 10px; }
+.qp-tip label { display: block; font-size: 13px; color: var(--muted); margin-bottom: 6px; }
+.qp-tip-row { display: flex; gap: 10px; align-items: center; }
+.qp-tip-row input {
+  flex: 1; min-width: 0; border-radius: 10px; padding: 11px 12px; font-size: 16px; outline: none;
+  background: rgba(255, 255, 255, .28); border: 1px solid rgba(255, 255, 255, .65); box-shadow: inset 0 1px 2px rgba(42, 31, 35, .06);
+}
+.qp-tip-row input:focus { border-color: var(--ink); background: rgba(255, 255, 255, .45); }
+.qp-tip-remove {
+  flex: none; width: 40px; height: 40px; border-radius: 50%; display: grid; place-items: center; color: var(--ink);
+  background: rgba(255, 255, 255, .4); border: 1px solid var(--glass-edge); box-shadow: var(--glass-shine);
+}

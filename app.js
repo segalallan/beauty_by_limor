@@ -774,21 +774,50 @@
 
     // ── "Add payment" first (opened from Unpaid) ──
     let qpMethod = null;
+    let qpTip = null;          // null = not touched (use the visit's own tip)
+    let qpTipOpen = false;
+    let qpAmountTyped = null;  // an amount typed by hand wins over the automatic "what's left"
+    const savedTip = () => (visit.services.includes('Tip') ? Number(visit.tip) || 0 : 0);
+    const currentTip = () => (qpTip === null ? savedTip() : qpTip);
+    function tipPending() { return mode === 'pay' && currentTip() !== savedTip(); }
+    // cost / left with the tip being typed (before it's saved)
+    function qpNumbers() {
+      finishVisit(visit);
+      const tip = currentTip();
+      const cost = visit.cost - savedTip() + tip;
+      const services = visit.services.filter((x) => x !== 'Tip').concat(tip > 0 ? ['Tip'] : []);
+      return { tip, cost, left: cost - visit.totalPaid, services };
+    }
+    function refreshQpNumbers() {
+      const n = qpNumbers();
+      const sv = $('#quickPay .qp-services'); if (sv) sv.textContent = (n.services.join(', ') || 'No services yet') + ' · ' + money(n.cost);
+      const lb = $('#qpLeft'); if (lb) { lb.textContent = money(n.left); lb.className = n.left > 0 ? 'partial' : 'paid'; }
+      if (qpAmountTyped === null && $('#qpAmount')) $('#qpAmount').value = Math.max(n.left, 0) || '';
+      $('#liveCost').textContent = n.left > 0 ? 'Left ' + money(n.left) : '';
+    }
+
     function drawQuickPay() {
       const q = $('#quickPay');
-      finishVisit(visit);
-      const left = Math.max(visit.balance, 0);
+      const n = qpNumbers();
+      if (n.tip > 0) qpTipOpen = true;
+      const left = Math.max(n.left, 0);
       q.innerHTML =
         '<div class="qp-head"><span class="qp-title">Add payment</span>' +
         '<button type="button" class="btn-edit" id="editServices"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/></svg>Edit services</button></div>' +
-        '<div class="qp-sum"><span class="qp-services">' + esc(visit.services.join(', ') || 'No services yet') + ' · ' + money(visit.cost) + '</span>' +
+        '<div class="qp-sum"><span class="qp-services">' + esc(n.services.join(', ') || 'No services yet') + ' · ' + money(n.cost) + '</span>' +
         '<span class="pill ' + statusClass(visit.status) + '">' + visit.status + '</span></div>' +
-        '<div class="pay-sum"><span>Paid <b>' + money(visit.totalPaid) + '</b></span><span>Left <b class="' + (visit.balance > 0 ? 'partial' : 'paid') + '">' + money(visit.balance) + '</b></span></div>' +
+        '<div class="pay-sum"><span>Paid <b>' + money(visit.totalPaid) + '</b></span><span>Left <b id="qpLeft" class="' + (n.left > 0 ? 'partial' : 'paid') + '">' + money(n.left) + '</b></span></div>' +
         '<div class="field"><span class="flabel">Method</span><div class="chips" id="qpMethods">' +
         data.ref.methods.map((m) => '<button type="button" class="chip' + (m === qpMethod ? ' on' : '') + '" data-v="' + esc(m) + '">' + esc(m) + '</button>').join('') +
         '</div></div>' +
-        '<div class="field row"><div><label for="qpAmount">Amount (₪)</label><input type="number" inputmode="decimal" id="qpAmount" value="' + (left || '') + '"></div>' +
+        '<div class="field row"><div><label for="qpAmount">Amount (₪)</label><input type="number" inputmode="decimal" id="qpAmount" value="' + (qpAmountTyped !== null ? qpAmountTyped : (left || '')) + '"></div>' +
         '<div><label for="qpDate">Date</label><input type="date" id="qpDate" value="' + esc(localToday()) + '"></div></div>' +
+        // tip: a dashed "+ Add tip" until tapped, then an amount field
+        (qpTipOpen
+          ? '<div class="qp-tip"><label for="qpTip">Tip (₪)</label><div class="qp-tip-row">' +
+            '<input type="number" inputmode="decimal" id="qpTip" placeholder="0" value="' + (n.tip || '') + '">' +
+            '<button type="button" class="qp-tip-remove" id="qpTipRemove" aria-label="Remove tip"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button></div></div>'
+          : '<button type="button" class="qp-add-tip" id="addTip"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>Add tip</button>') +
         (visit.payments.length
           ? '<div class="pay-list qp-payments">' + visit.payments.map((p) =>
               '<button class="pay-item" data-pid="' + esc(p.id) + '"><span><span class="m">' + esc(p.method) + '</span> <span class="d">' + esc(dmy(p.date)) + '</span></span><span class="m">' + money(p.amount) + '</span></button>').join('') + '</div>'
@@ -797,12 +826,31 @@
         c.onclick = () => { qpMethod = c.dataset.v; q.querySelectorAll('#qpMethods .chip').forEach((x) => x.classList.toggle('on', x === c)); };
       });
       q.querySelectorAll('[data-pid]').forEach((b) => { b.onclick = () => paymentSheet(visit.payments.find((p) => p.id === b.dataset.pid)); });
+      $('#qpAmount').oninput = (e) => { qpAmountTyped = e.target.value; };
+      if ($('#addTip')) $('#addTip').onclick = () => { qpTipOpen = true; drawQuickPay(); fitPopup(); $('#qpTip').focus(); };
+      if ($('#qpTip')) $('#qpTip').oninput = (e) => { qpTip = Math.max(0, Number(e.target.value) || 0); refreshQpNumbers(); };
+      if ($('#qpTipRemove')) $('#qpTipRemove').onclick = () => { qpTip = 0; qpTipOpen = false; drawQuickPay(); fitPopup(); };
       $('#editServices').onclick = () => {
         mode = 'edit';
         applyMode();
         if (!reduceMotion) $('#editArea').animate([{ opacity: 0, transform: 'translateY(8px)' }, { opacity: 1, transform: 'none' }], { duration: 220, easing: EASE });
       };
-      if (mode === 'pay') $('#liveCost').textContent = visit.balance > 0 ? 'Left ' + money(visit.balance) : '';
+      if (mode === 'pay') $('#liveCost').textContent = n.left > 0 ? 'Left ' + money(n.left) : '';
+    }
+
+    /** Put the tip into the visit (Tip service + Tip column), the same way Edit services does. */
+    function applyTipToDraft(tip) {
+      const chip = $('#fServices .chip[data-v="Tip"]');
+      if (tip > 0) {
+        if (!draft.services.includes('Tip')) { draft.services = draft.services.concat('Tip'); draft.services.sort((a, b) => services.indexOf(a) - services.indexOf(b)); }
+        $('#fTip').value = tip;
+        if (chip) chip.classList.add('on');
+      } else {
+        draft.services = draft.services.filter((x) => x !== 'Tip');
+        $('#fTip').value = '';
+        if (chip) chip.classList.remove('on');
+      }
+      update();
     }
 
     function applyMode() {
@@ -822,7 +870,8 @@
       if (!qpMethod) { toast('Choose a payment method', true); return; }
       if (!(amount > 0)) { toast('Amount must be more than 0', true); return; }
       if (!validate()) return;
-      const committed = isNew || dirty(); // e.g. the name was changed in the header
+      if (tipPending()) applyTipToDraft(currentTip());
+      const committed = isNew || dirty(); // e.g. the name was changed in the header, or a tip was added
       const target = committed ? commitVisit() : visit;
       const pay = { id: tempId('tmpP-'), method: qpMethod, amount, date };
       target.payments.push(pay);
@@ -895,7 +944,7 @@
     }
 
     let initial = null;
-    const dirty = () => { readInputs(); return initial !== null && JSON.stringify(draft) !== initial; };
+    const dirty = () => { readInputs(); return initial !== null && (JSON.stringify(draft) !== initial || tipPending()); };
 
     function validate() {
       readInputs();
