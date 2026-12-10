@@ -445,3 +445,39 @@ body.sheet-open .cards .card.current { border-color: var(--frost-edge); box-shad
   mask-image: linear-gradient(to bottom, #000 calc(100% - 22px), transparent);
 }
 .sheet-foot .cost { white-space: nowrap; min-width: 0; }
+/* footer: the amount keeps its width, the button takes what's left (was: button 100% wide, covering "Left ₪159") */
+.sheet-foot .cost { flex: none; }
+.sheet-foot .btn { flex: 1 1 auto; width: auto; min-width: 0; }
+
+/* ═════════ Visit popup: clear frosted glass (option 1) — Today and Unpaid ═════════ */
+:root { --glass-edge: rgba(255, 255, 255, .6); --glass-shine: inset 0 1px 0 rgba(255, 255, 255, .85), inset 0 -1px 0 rgba(255, 255, 255, .25); }
+.sheet-catch { background: rgba(251, 230, 236, .22); -webkit-backdrop-filter: blur(5px); backdrop-filter: blur(5px); }
+.visit-sheet {
+  background: rgba(255, 255, 255, .26);
+  -webkit-backdrop-filter: blur(30px) saturate(1.8); backdrop-filter: blur(30px) saturate(1.8);
+  border: 1px solid var(--glass-edge); border-radius: 28px;
+  box-shadow: var(--glass-shine), 0 24px 60px rgba(120, 50, 75, .22);
+}
+.visit-sheet .group {
+  background: rgba(255, 255, 255, .16); border: 1px solid var(--glass-edge); border-radius: 20px;
+  box-shadow: var(--glass-shine);
+}
+.visit-sheet .chip { background: rgba(255, 255, 255, .22); border-color: rgba(255, 255, 255, .65); box-shadow: inset 0 1px 0 rgba(255, 255, 255, .7); }
+.visit-sheet .chip.on { background: var(--ink); border-color: var(--ink); color: #fff; box-shadow: none; }
+.visit-sheet .field input[type=text], .visit-sheet .field input[type=number], .visit-sheet .field input[type=date],
+.visit-sheet .field textarea, .visit-sheet .input {
+  background: rgba(255, 255, 255, .28); border-color: rgba(255, 255, 255, .65); box-shadow: inset 0 1px 2px rgba(42, 31, 35, .06);
+}
+.visit-sheet .field input:focus, .visit-sheet .field textarea:focus, .visit-sheet .input:focus { border-color: var(--ink); background: rgba(255, 255, 255, .45); }
+.visit-sheet .field { border-bottom-color: rgba(255, 255, 255, .55); }
+.visit-sheet .close-btn { background: rgba(255, 255, 255, .4); border-color: var(--glass-edge); box-shadow: var(--glass-shine); }
+.visit-sheet .btn.secondary, .visit-sheet .btn.danger { background: rgba(255, 255, 255, .3); border-color: var(--glass-edge); box-shadow: var(--glass-shine); }
+.visit-sheet .btn-edit {
+  background: rgba(255, 255, 255, .5); border-color: var(--glass-edge);
+  box-shadow: var(--glass-shine), 0 2px 0 rgba(42, 31, 35, .08), 0 6px 14px rgba(120, 50, 75, .16);
+}
+.visit-sheet .btn-edit:active { box-shadow: var(--glass-shine), 0 0 0 rgba(42, 31, 35, .08), 0 1px 3px rgba(120, 50, 75, .16); }
+.visit-sheet .pill.unpaid { background: rgba(255, 255, 255, .35); border: 1px solid var(--glass-edge); }
+.visit-sheet .pay-item { border-bottom-color: rgba(255, 255, 255, .55); }
+.visit-sheet .qp-payments { border-top-color: rgba(255, 255, 255, .55); }
+.sheet-foot .btn:not(.secondary) { box-shadow: 0 8px 18px rgba(42, 31, 35, .22); }
