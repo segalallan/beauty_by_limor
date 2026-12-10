@@ -344,3 +344,72 @@ body.sheet-open .cards .card.current { border-color: var(--ink); box-shadow: 0 0
 .topbar .save-status-text { font-size: 14px; }
 .topbar .save-status-bar { position: absolute; left: -58px; right: -56px; bottom: -1px; height: 2px; margin: 0; border-radius: 0; background: transparent; }
 .topbar .save-status-bar span { border-radius: 0; }
+
+/* ═════════ Pastel pink + frosted glass theme ═════════ */
+:root {
+  --bg: #fbe6ec;
+  --surface: rgba(255, 255, 255, .62);
+  --ink: #2a1f23;
+  --muted: #6f5c64;
+  --line: rgba(42, 31, 35, .09);
+  --accent: #2a1f23;
+  --accent-soft: rgba(240, 196, 210, .6);
+  --orange: #a0530c;
+  --frost-edge: rgba(255, 255, 255, .75);
+  --frost-blur: blur(18px) saturate(1.4);
+}
+.topbar { background: rgba(255, 255, 255, .42); -webkit-backdrop-filter: var(--frost-blur); backdrop-filter: var(--frost-blur); border-bottom-color: var(--frost-edge); }
+.tabbar { background: rgba(255, 255, 255, .5); -webkit-backdrop-filter: var(--frost-blur); backdrop-filter: var(--frost-blur); border-top-color: var(--frost-edge); }
+.summary, .card, .group { border-color: var(--frost-edge); }
+.summary.sticky { background: rgba(255, 255, 255, .72); -webkit-backdrop-filter: var(--frost-blur); backdrop-filter: var(--frost-blur); box-shadow: 0 6px 16px -10px rgba(120, 50, 75, .25); }
+.card:active { background: rgba(255, 255, 255, .85); }
+.field input[type=text], .field input[type=number], .field input[type=date], .field textarea, .field select, .input { background: rgba(255, 255, 255, .75); border-color: rgba(42, 31, 35, .12); }
+.chip { background: rgba(255, 255, 255, .6); border-color: rgba(42, 31, 35, .12); }
+.btn.secondary { background: rgba(255, 255, 255, .72); border-color: rgba(42, 31, 35, .14); }
+.btn.danger { background: rgba(255, 255, 255, .72); }
+.topbar .save-status { background: #fdf2f5; }
+.backdrop { background: rgba(120, 50, 75, .16); -webkit-backdrop-filter: blur(6px); backdrop-filter: blur(6px); }
+.sheet { background: rgba(253, 242, 246, .9); -webkit-backdrop-filter: var(--frost-blur); backdrop-filter: var(--frost-blur); border: 1px solid var(--frost-edge); }
+.skeleton { background: linear-gradient(90deg, #f6d6df 25%, #fbe9ee 50%, #f6d6df 75%); background-size: 200% 100%; }
+.pill.unpaid { background: rgba(255, 255, 255, .7); }
+
+/* ═════════ Visit popup: centered frosted card over a frosted list ═════════ */
+.sheet-catch {
+  top: var(--sheet-top, 130px); bottom: 0; height: auto;
+  background: rgba(251, 230, 236, .45);
+  -webkit-backdrop-filter: blur(10px); backdrop-filter: blur(10px);
+}
+.visit-sheet {
+  top: var(--sheet-top, 130px); bottom: auto; left: 16px; right: 16px;
+  max-width: 480px; margin: 0 auto;
+  max-height: calc(100vh - var(--sheet-top, 130px) - 16px - var(--safe-bottom));
+  max-height: calc(100dvh - var(--sheet-top, 130px) - 16px - var(--safe-bottom));
+  border-radius: 26px; border: 1px solid var(--frost-edge);
+  background: rgba(255, 255, 255, .72);
+  -webkit-backdrop-filter: blur(26px) saturate(1.4); backdrop-filter: blur(26px) saturate(1.4);
+  box-shadow: 0 18px 50px rgba(120, 50, 75, .18);
+  transition: none;
+}
+body.sheet-full .visit-sheet { top: calc(var(--topbar-h, 61px) + 8px); max-height: calc(100dvh - var(--topbar-h, 61px) - 16px); }
+.sheet-grab { display: none; }
+.sheet-head { padding: 16px 14px 8px 16px; align-items: flex-start; gap: 10px; }
+.sheet-head .title-block { gap: 2px; }
+.sheet-head .title-input { font-size: 21px; }
+.close-btn {
+  flex: none; width: 36px; height: 36px; border-radius: 50%; border: 1px solid var(--frost-edge);
+  background: rgba(255, 255, 255, .7); color: var(--ink); display: grid; place-items: center;
+}
+.close-btn:active { background: #fff; }
+.pos-nav { display: inline-flex; align-items: center; gap: 2px; color: var(--muted); }
+.pos-btn { width: 30px; height: 30px; border: 0; background: transparent; color: var(--ink); display: grid; place-items: center; border-radius: 50%; }
+.pos-btn:active { background: rgba(255, 255, 255, .8); }
+.pos-btn:disabled { opacity: .3; }
+.sheet-body { flex: 0 1 auto; padding: 0 14px 12px; }
+.sheet-foot { background: transparent; border-top: 0; padding: 4px 14px 14px; }
+.visit-sheet .group { background: rgba(255, 255, 255, .6); border-color: rgba(255, 255, 255, .85); border-radius: 16px; }
+.visit-sheet .chip { background: rgba(255, 255, 255, .65); }
+/* the list behind stays visible (frosted), so nothing is hidden or moved any more */
+body.sheet-open .cards .card:not(.current) { opacity: 1; pointer-events: none; }
+body.sheet-open .cards .card.current { border-color: var(--frost-edge); box-shadow: none; }
+.cards { transform: none !important; }
+.visit-sheet .chip.on, .sheet .chip.on { background: var(--ink); border-color: var(--ink); color: #fff; }

@@ -383,7 +383,7 @@
     $view.querySelectorAll('.card[data-id]').forEach((c) => {
       c.onclick = () => { location.hash = '#visit/' + encodeURIComponent(c.dataset.id) + '?from=' + from; };
     });
-    if (sheet.open) placeStrip(false);
+    if (sheet.open) placeStrip();
   }
 
   const reduceMotion = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -402,7 +402,12 @@
     document.body.classList.add('sheet-open');
     $sheetLayer.classList.add('open');
     $sheet.style.transform = '';
-    if (!reduceMotion) $sheet.animate([{ transform: 'translateY(100%)' }, { transform: 'translateY(0)' }], { duration: 320, easing: EASE });
+    if (!reduceMotion) {
+      $sheet.animate([{ opacity: 0, transform: 'translateY(14px) scale(.94)' }, { opacity: 1, transform: 'none' }], { duration: 260, easing: EASE });
+      $sheetCatch.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 200, easing: 'ease-out' });
+    } else {
+      $sheet.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 150 });
+    }
   }
 
   function hideSheet(fromOffset) {
@@ -416,35 +421,22 @@
       $sheet.style.transform = '';
       $sheetHead.innerHTML = ''; $sheetBody.innerHTML = ''; $sheetFoot.innerHTML = '';
     };
-    if (reduceMotion) { done(); return; }
-    $sheet.animate([{ transform: 'translateY(' + (fromOffset || 0) + 'px)' }, { transform: 'translateY(100%)' }], { duration: 240, easing: 'cubic-bezier(0.4,0,1,1)', fill: 'forwards' })
-      .finished.then(() => { $sheet.getAnimations().forEach((a) => a.cancel()); done(); });
+    const off = fromOffset || 0;
+    const out = reduceMotion
+      ? [{ opacity: 1 }, { opacity: 0 }]
+      : [{ opacity: 1, transform: 'translateY(' + off + 'px)' }, { opacity: 0, transform: 'translateY(' + (off + 14) + 'px) scale(.95)' }];
+    $sheetCatch.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 180, easing: 'ease-in', fill: 'forwards' });
+    $sheet.animate(out, { duration: reduceMotion ? 150 : 180, easing: 'cubic-bezier(0.4,0,1,1)', fill: 'forwards' })
+      .finished.then(() => { $sheet.getAnimations().forEach((a) => a.cancel()); $sheetCatch.getAnimations().forEach((a) => a.cancel()); done(); });
   }
 
-  /** Show the open client's card just above the sheet (others dimmed) and size the sheet to start below it. */
-  function placeStrip(animate) {
+  /** The popup and its frosted backdrop start just below the daily total, so the total stays sharp. */
+  function placeStrip() {
     if (!sheet.open) return;
     const topbarBottom = document.querySelector('.topbar').getBoundingClientRect().bottom;
-    const cardsEl = $view.querySelector('.cards');
-    let top;
-    if (cardsEl) {
-      const card = Array.prototype.find.call(cardsEl.querySelectorAll('.card[data-id]'), (c) => realId(c.dataset.id) === realId(sheet.id));
-      cardsEl.querySelectorAll('.card').forEach((c) => c.classList.toggle('current', c === card));
-      const shiftNow = new DOMMatrixReadOnly(getComputedStyle(cardsEl).transform === 'none' ? undefined : getComputedStyle(cardsEl).transform).m42;
-      const naturalTop = cardsEl.getBoundingClientRect().top - shiftNow;
-      cardsEl.style.transition = animate && !reduceMotion ? '' : 'none';
-      cardsEl.style.transform = card && card.offsetTop ? 'translateY(' + (-card.offsetTop) + 'px)' : '';
-      top = naturalTop + (card ? card.offsetHeight + 10 : 0);
-    } else {
-      const above = $view.querySelector('.summary, .empty');
-      top = above ? above.getBoundingClientRect().bottom + 10 : topbarBottom + 10;
-    }
-    top = Math.round(Math.max(topbarBottom + 40, Math.min(top, window.innerHeight * 0.5)));
-    const instant = !animate || reduceMotion || sheet.fresh;
-    sheet.fresh = false;
-    $sheetLayer.classList.toggle('instant', instant);
-    $sheetLayer.style.setProperty('--sheet-top', top + 'px');
-    if (instant) requestAnimationFrame(() => requestAnimationFrame(() => $sheetLayer.classList.remove('instant')));
+    const total = $view.querySelector('.summary');
+    const top = Math.round(total ? Math.max(total.getBoundingClientRect().bottom + 8, topbarBottom) : topbarBottom);
+    $sheetLayer.style.setProperty('--sheet-top', Math.min(top, window.innerHeight * 0.4) + 'px');
   }
 
   /** Re-draw the list behind the sheet (new amounts, a new card, the climbing total) */
@@ -682,12 +674,19 @@
 
     // name + date live in the top bar (where "Beauty by Limor" is); tap them to edit
     $sheetHead.innerHTML =
-      '<button class="icon-btn back-btn" id="back" aria-label="Close"><svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg></button>' +
+
       '<div class="title-block">' +
       '<input type="text" id="fName" class="title-input" dir="auto" aria-label="Client name" value="' + esc(draft.name) + '" placeholder="New client name" autocomplete="off">' +
       '<div class="date-row"><input type="date" id="fDate" class="date-input" aria-label="Date" value="' + esc(draft.date) + '">' +
-      (sibIndex >= 0 && siblings.length > 1 ? '<span class="pos" aria-label="Client ' + (sibIndex + 1) + ' of ' + siblings.length + '">' + (sibIndex + 1) + ' of ' + siblings.length + '</span>' : '') +
-      '</div></div>';
+      (sibIndex >= 0 && siblings.length > 1
+        ? '<span class="pos-nav">' +
+          '<button type="button" class="pos-btn" id="prevVisit" aria-label="Previous client"' + (prevVisit ? '' : ' disabled') + '><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 18l-6-6 6-6"/></svg></button>' +
+          '<span class="pos">' + (sibIndex + 1) + ' of ' + siblings.length + '</span>' +
+          '<button type="button" class="pos-btn" id="nextVisit" aria-label="Next client"' + (nextVisit ? '' : ' disabled') + '><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18l6-6-6-6"/></svg></button>' +
+          '</span>'
+        : '') +
+      '</div></div>' +
+      '<button class="close-btn" id="back" aria-label="Close"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg></button>';
 
     $sheetBody.innerHTML =
       // everything that slides when you swipe sits in .swipe-pane (the Save bar stays put)
@@ -987,7 +986,7 @@
     state.formPreview = () => { if (state.form === formToken) previewTotal(); };
     // a client not drawn in the list yet (just added): re-draw the list first, then line up its card
     const inList = Array.prototype.some.call($view.querySelectorAll('.card[data-id]'), (c) => realId(c.dataset.id) === realId(visit.id));
-    if (!isNew && !inList) refreshUnderlay(); else placeStrip(true);
+    if (!isNew && !inList) refreshUnderlay(); else placeStrip();
 
     // ── swipe left / right between clients ──
     function setupSwipe() {
@@ -1041,6 +1040,15 @@
         pane.style.transform = '';
       }
     }
+
+    async function goSibling(target, dir) {
+      if (!target) return;
+      if (dirty() && !(await confirmSheet('Discard changes?', 'Your changes to this visit have not been saved.', 'Discard', true))) return;
+      showSibling(target, dir);
+    }
+    const prevBtn = document.getElementById('prevVisit'), nextBtn = document.getElementById('nextVisit');
+    if (prevBtn) prevBtn.onclick = () => goSibling(prevVisit, -1);
+    if (nextBtn) nextBtn.onclick = () => goSibling(nextVisit, 1);
 
     function showSibling(target, dir) {
       state.morphId = target.id; // going back lands on this client's card
