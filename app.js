@@ -164,7 +164,7 @@
     refreshUnderlay();
     if (data.unpaid) {
       data.unpaid.visits = strip(data.unpaid.visits);
-      if (v.name && v.status !== 'Paid' && v.cost > 0 && (!v.rowNumber || v.rowNumber >= UNPAID_FROM_ROW)) data.unpaid.visits.push(v);
+      if (v.name && isUnpaid(v) && (!v.rowNumber || v.rowNumber >= UNPAID_FROM_ROW)) data.unpaid.visits.push(v);
       data.unpaid.visits.sort((a, b) => a.date < b.date ? -1 : a.date > b.date ? 1 : (a.rowNumber || 1e9) - (b.rowNumber || 1e9));
     }
     persist();
@@ -370,17 +370,26 @@
   }
 
   // ───────────── list screens (all render synchronously from local data) ─────────────
+  // same rule as the sheet side (isUnpaid_ in API.gs): not fully paid, or a past day with no service / no price
+  function isUnpaid(v) {
+    if (v.cost > 0) return v.status !== 'Paid';
+    const noPrice = !v.services.length || v.costBlank || !(v.cost > 0);
+    return !!v.date && v.date < localToday() && noPrice && !(v.services.length && v.totalPaid > 0);
+  }
+  const needsPrice = (v) => !(v.cost > 0);
+
   function cardHtml(v, amountField, hideDate) {
     const amount = amountField === 'balance' ? v.balance : v.cost;
     const showAmount = !(amountField === 'cost' && v.costBlank);
-    const cls = amountField === 'cost' ? statusClass(v.status) : (v.status === 'Partial' ? 'partial' : '');
+    const noPrice = amountField === 'balance' && needsPrice(v);
+    const cls = amountField === 'cost' ? statusClass(v.status) : (noPrice ? 'noprice' : v.status === 'Partial' ? 'partial' : '');
     const sub = [hideDate ? '' : dmy(v.date), v.services.join(', ')].filter(Boolean).join(' · ');
     return '<button class="card" data-id="' + esc(v.id) + '">' +
       '<div class="avatar" dir="auto">' + esc(initials(v.name)) + '</div>' +
       '<div class="card-main"><div class="card-name" dir="auto">' + esc(v.name) + '</div>' +
       '<div class="card-sub">' + esc(sub) + '</div></div>' +
-      '<div class="card-amount ' + cls + '">' + (showAmount ? money(amount) : '') +
-      '<small>' + (amountField === 'balance' ? 'left to pay' : (v.costBlank ? '' : v.status)) + '</small></div>' +
+      '<div class="card-amount ' + cls + '">' + (noPrice ? 'No price' : showAmount ? money(amount) : '') +
+      '<small>' + (noPrice ? (v.services.length ? 'add the amount' : 'add a service') : amountField === 'balance' ? 'left to pay' : (v.costBlank ? '' : v.status)) + '</small></div>' +
       '</button>';
   }
 
@@ -571,6 +580,8 @@
   // Prices tab: a sliding Services | Products switch at the top
   let pricesSeg = store.get('bbl.pricesSeg') === 'products' ? 'products' : 'services';
   const stockPending = {};   // product name → taps not sent yet (sent together after a short pause)
+  let prodQuery = '';
+  let prodSort = store.get('bbl.prodSort') || { key: 'name', dir: 1 };
   let stockTimer = null;
 
   function renderPrices() {
@@ -590,22 +601,22 @@
       '</div>' +
       '<button class="btn secondary" id="addPrice">+ Add service</button>' +
       '<p class="hint">A price of 0 means there is no fixed price (for example Products or Tip).</p></div>' +
-      // products page
+      // products page: search + sort, then the list (drawn by drawProducts below)
       '<div class="seg-page" data-page="products">' +
       (products.length
-        ? '<div class="group prod-list">' +
-          '<div class="prod-row prod-headrow"><span>Product</span><span>Code</span><span class="prod-qh">Quantity</span></div>' +
-          products.map((p, i) =>
-            '<div class="prod-row" data-pi="' + i + '">' +
-            '<span class="prod-name"><bdi>' + esc(p.name) + '</bdi>' + (p.english ? '<small>' + esc(p.english) + '</small>' : '') + '</span>' +
-            '<span class="prod-code">' + (p.code && p.code !== '0' ? esc(p.code) : '—') + '</span>' +
-            '<span class="stepper">' +
-            '<button type="button" class="step" data-d="-1" aria-label="One less">−</button>' +
-            '<b class="prod-qty' + (p.quantity <= 0 ? ' out' : '') + '">' + p.quantity + '</b>' +
-            '<button type="button" class="step" data-d="1" aria-label="One more">+</button></span></div>'
-          ).join('') + '</div>' +
-          '<p class="hint">Changes go straight to the Quantity column in the sheet.</p>'
+        ? '<div class="prod-tools">' +
+          '<div class="prod-search"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>' +
+          '<input type="search" id="prodSearch" placeholder="Search name or code" autocomplete="off" value="' + esc(prodQuery) + '">' +
+          '<button type="button" id="prodClear" aria-label="Clear search"' + (prodQuery ? '' : ' hidden') + '>✕</button></div>' +
+          '<div class="prod-sort"><span>Sort</span>' +
+          [['name', 'Name'], ['price', 'Price'], ['quantity', 'Quantity']].map(([k, l]) =>
+            '<button type="button" class="sort-btn' + (prodSort.key === k ? ' on' : '') + '" data-sort="' + k + '">' + l +
+            '<i>' + (prodSort.key === k ? (prodSort.dir > 0 ? '↑' : '↓') : '') + '</i></button>').join('') +
+          '</div></div>' +
+          '<div class="group prod-list" id="prodList"></div>' +
+          '<p class="hint">Tap a product to see and edit it. Codes can only be changed in the sheet.</p>'
         : '<div class="empty">No products in the sheet yet.</div>') +
+      '</div>' +
       '</div></div></div>';
 
     const seg = $view.querySelector('.seg'), pages = $view.querySelector('.seg-pages'), track = $view.querySelector('.seg-track');
@@ -636,21 +647,114 @@
     });
     document.getElementById('addPrice').onclick = () => editPrice(null);
 
-    $view.querySelectorAll('.prod-row[data-pi] .step').forEach((b) => {
+    if (!products.length) return;
+    const $list = document.getElementById('prodList'), $q = document.getElementById('prodSearch'), $clear = document.getElementById('prodClear');
+    const fitPages = () => { if (pricesSeg === 'products') pages.style.height = track.querySelector('[data-page="products"]').offsetHeight + 'px'; };
+    function drawList() {
+      const q = prodQuery.trim().toLowerCase();
+      const list = products.filter((p) => !q ||
+        p.name.toLowerCase().includes(q) || (p.english || '').toLowerCase().includes(q) || String(p.code || '').toLowerCase().includes(q));
+      const k = prodSort.key, d = prodSort.dir;
+      list.sort((x, y) => (k === 'name' ? x.name.localeCompare(y.name, 'he') : (x[k] || 0) - (y[k] || 0) || x.name.localeCompare(y.name, 'he')) * d);
+      $list.innerHTML =
+        '<div class="prod-row prod-headrow"><span>Code</span><span>Product</span><span class="prod-ph">Price</span><span class="prod-qh">Quantity</span></div>' +
+        (list.length ? list.map((p) =>
+          '<div class="prod-row" role="button" tabindex="0" data-name="' + esc(p.name) + '">' +
+          '<span class="prod-code">' + (p.code && p.code !== '0' ? esc(p.code) : '—') + '</span>' +
+          '<span class="prod-name"><bdi>' + esc(p.name) + '</bdi>' + (p.english ? '<small>' + esc(p.english) + '</small>' : '') + '</span>' +
+          '<span class="prod-price">' + money(p.price) + '</span>' +
+          '<span class="stepper">' +
+          '<button type="button" class="step" data-d="-1" aria-label="One less">−</button>' +
+          '<b class="prod-qty' + (p.quantity <= 0 ? ' out' : '') + '">' + p.quantity + '</b>' +
+          '<button type="button" class="step" data-d="1" aria-label="One more">+</button></span></div>'
+        ).join('') : '<div class="prod-none">No product matches “' + esc(prodQuery.trim()) + '”</div>');
+      $list.querySelectorAll('.prod-row[data-name]').forEach((row) => {
+        const p = products.find((x) => x.name === row.dataset.name);
+        row.onclick = (e) => { if (!e.target.closest('.stepper')) editProduct(p); };
+        row.onkeydown = (e) => { if (e.key === 'Enter' && e.target === row) editProduct(p); };
+        row.querySelectorAll('.step').forEach((b) => { b.onclick = () => stepStock(p, Number(b.dataset.d), row.querySelector('.prod-qty')); });
+      });
+      fitPages();
+    }
+    $q.oninput = () => { prodQuery = $q.value; $clear.hidden = !prodQuery; drawList(); };
+    $clear.onclick = () => { prodQuery = ''; $q.value = ''; $clear.hidden = true; drawList(); $q.focus(); };
+    $view.querySelectorAll('.sort-btn').forEach((b) => {
       b.onclick = () => {
-        const row = b.closest('.prod-row'), p = products[Number(row.dataset.pi)];
-        const d = Number(b.dataset.d);
-        if (d < 0 && p.quantity <= 0) return;
-        p.quantity += d;
-        const q = row.querySelector('.prod-qty');
-        q.textContent = p.quantity; q.classList.toggle('out', p.quantity <= 0);
-        q.classList.remove('bump'); void q.offsetWidth; q.classList.add('bump');
-        persist();
-        stockPending[p.name] = (stockPending[p.name] || 0) + d;
-        clearTimeout(stockTimer);
-        stockTimer = setTimeout(flushStock, 700); // quick taps are sent as one change
+        const k = b.dataset.sort;
+        // tap again to flip the order; names start A→Z, prices and quantities start highest first
+        prodSort = prodSort.key === k ? { key: k, dir: -prodSort.dir } : { key: k, dir: k === 'name' ? 1 : -1 };
+        store.set('bbl.prodSort', prodSort);
+        $view.querySelectorAll('.sort-btn').forEach((x) => {
+          x.classList.toggle('on', x.dataset.sort === prodSort.key);
+          x.querySelector('i').textContent = x.dataset.sort === prodSort.key ? (prodSort.dir > 0 ? '↑' : '↓') : '';
+        });
+        drawList();
       };
     });
+    drawList();
+  }
+
+  function stepStock(p, d, q) {
+    if (d < 0 && p.quantity <= 0) return;
+    p.quantity += d;
+    q.textContent = p.quantity; q.classList.toggle('out', p.quantity <= 0);
+    q.classList.remove('bump'); void q.offsetWidth; q.classList.add('bump');
+    persist();
+    stockPending[p.name] = (stockPending[p.name] || 0) + d;
+    clearTimeout(stockTimer);
+    stockTimer = setTimeout(flushStock, 700); // quick taps are sent as one change
+  }
+
+  // Product popup: everything about one product, editable except the code
+  function editProduct(p) {
+    const num = (id, label, val, mode) => '<div class="field"><label for="' + id + '">' + label + '</label><input type="number" inputmode="' + (mode || 'decimal') + '" id="' + id + '" value="' + (val === undefined || val === null ? '' : val) + '"></div>';
+    const qtyWas = p.quantity;
+    openSheet(
+      '<h2 dir="auto">' + esc(p.name) + '</h2>' +
+      '<div class="prod-code-line">Code <b>' + (p.code && p.code !== '0' ? esc(p.code) : '—') + '</b><span>· change it in the sheet</span></div>' +
+      '<div class="group">' +
+      '<div class="field"><label for="ePHe">Name (Hebrew)</label><input type="text" id="ePHe" dir="rtl" value="' + esc(p.name) + '"></div>' +
+      '<div class="field"><label for="ePEn">Name (English)</label><input type="text" id="ePEn" dir="ltr" value="' + esc(p.english || '') + '"></div>' +
+      '<div class="two">' + num('ePPrice', 'Selling price (₪)', p.price) + num('ePCost', 'Cost (₪)', p.cost) + '</div>' +
+      '<div class="field"><span class="flabel">Quantity</span><div class="stepper big">' +
+      '<button type="button" class="step" id="ePMinus" aria-label="One less">−</button>' +
+      '<input type="number" inputmode="numeric" id="ePQty" value="' + p.quantity + '">' +
+      '<button type="button" class="step" id="ePPlus" aria-label="One more">+</button></div></div>' +
+      '</div>' +
+      '<p class="hint" id="ePRenameHint" hidden>Visits that used the old Hebrew name will be updated to the new one.</p>' +
+      '<div class="stack"><button class="btn" id="ePSave">Save</button><button class="btn secondary" id="ePCancel">Cancel</button></div>',
+      (el, close) => {
+        const $he = el.querySelector('#ePHe'), $qty = el.querySelector('#ePQty');
+        $he.oninput = () => { el.querySelector('#ePRenameHint').hidden = $he.value.trim() === p.name; };
+        el.querySelector('#ePMinus').onclick = () => { $qty.value = Math.max(0, (Number($qty.value) || 0) - 1); };
+        el.querySelector('#ePPlus').onclick = () => { $qty.value = (Number($qty.value) || 0) + 1; };
+        el.querySelector('#ePCancel').onclick = close;
+        el.querySelector('#ePSave').onclick = () => {
+          const he = $he.value.trim(), en = el.querySelector('#ePEn').value.trim();
+          const price = Number(el.querySelector('#ePPrice').value) || 0, cost = Number(el.querySelector('#ePCost').value) || 0;
+          const quantity = Math.max(0, Math.round(Number($qty.value) || 0));
+          if (!he) { toast('The Hebrew name is required', true); $he.focus(); return; }
+          if (he !== p.name && (data.ref.products || []).some((x) => x !== p && x.name === he)) { toast('Another product already has this name', true); return; }
+          if (stockWaiting()) flushStock(); // send any − / + taps first
+          const oldName = p.name;
+          Object.assign(p, { name: he, english: en, price, cost, quantity });
+          if (he !== oldName) {
+            // visits on this phone show the new name straight away (the sheet does the same)
+            [data.today, data.unpaid].forEach((d) => (d && d.visits || []).forEach((v) => { v.products = (v.products || []).map((x) => x === oldName ? he : x); }));
+          }
+          persist(); close(); renderPrices();
+          enqueue({
+            action: 'saveProduct', label: 'Saving ' + he,
+            payload: () => ({ name: oldName, he, en, price, cost, quantity, quantityWas: qtyWas }),
+            onOk: (r) => {
+              if (!r || typeof r.quantity !== 'number' || stockPending[r.name]) return;
+              const x = (data.ref.products || []).find((y) => y.name === r.name);
+              if (x && x.quantity !== r.quantity) { x.quantity = r.quantity; persist(); if (state.route === 'prices' && !$modalRoot.children.length) renderPrices(); }
+            }
+          });
+        };
+      }
+    );
   }
 
   function flushStock() {
@@ -776,7 +880,8 @@
     };
     const isNew = !!visit.isNew;
     // from Unpaid the popup opens on "Add payment"; "Edit services" switches to the full form
-    let mode = startMode || (backTo === 'unpaid' && !isNew ? 'pay' : 'edit');
+    // (a visit with no service or price yet opens on the services instead)
+    let mode = startMode || (backTo === 'unpaid' && !isNew && !needsPrice(visit) ? 'pay' : 'edit');
     // the list this visit was opened from, for swiping to the previous / next client
     const siblings = (backTo === 'unpaid' ? (data.unpaid && data.unpaid.visits) : (data.today && data.today.visits)) || [];
     const sibIndex = isNew ? -1 : siblings.findIndex((v) => realId(v.id) === realId(visit.id));
