@@ -1226,7 +1226,7 @@
   $bell.innerHTML = BELL_OFF;
   $bell.setAttribute('aria-label', 'Turn on notifications');
   $refresh.parentNode.insertBefore($bell, $refresh);
-  let pushStarted = false, pushReady = false;
+  let pushStarted = false, pushReady = false, pushError = '';
 
   function pushOn() {
     try { return !!(pushReady && window.OneSignal && window.OneSignal.User.PushSubscription.optedIn); } catch (e) { return false; }
@@ -1247,24 +1247,32 @@
     const base = location.pathname.replace(/[^/]*$/, ''); // e.g. /beauty-app/ on GitHub Pages
     window.OneSignalDeferred = window.OneSignalDeferred || [];
     window.OneSignalDeferred.push(async (OneSignal) => {
-      await OneSignal.init({
-        appId,
-        serviceWorkerPath: base.slice(1) + 'push/onesignal/OneSignalSDKWorker.js',
-        serviceWorkerParam: { scope: base + 'push/onesignal/' }
-      });
-      pushReady = true;
-      // each phone is known by its person (Avi / Limor), so Apps Script can notify both
-      if (data.ref.user) await OneSignal.login(String(data.ref.user));
-      OneSignal.User.PushSubscription.addEventListener('change', updateBell);
-      updateBell();
+      try {
+        await OneSignal.init({
+          appId,
+          serviceWorkerPath: base.slice(1) + 'push/onesignal/OneSignalSDKWorker.js',
+          serviceWorkerParam: { scope: base + 'push/onesignal/' }
+        });
+        pushReady = true;
+        // each phone is known by its person (Avi / Limor), so Apps Script can notify both
+        if (data.ref.user) await OneSignal.login(String(data.ref.user));
+        OneSignal.User.PushSubscription.addEventListener('change', updateBell);
+        updateBell();
+      } catch (e) {
+        pushError = 'OneSignal could not start: ' + ((e && e.message) || e);
+        console.error(pushError, e);
+      }
     });
     const sdk = document.createElement('script');
     sdk.src = 'https://cdn.onesignal.com/sdks/web/v16/OneSignalSDK.page.js';
     sdk.defer = true;
+    sdk.onerror = () => { pushError = "Couldn't reach OneSignal. An ad blocker or Private DNS setting on this phone may be blocking it."; };
     document.head.appendChild(sdk);
+    // still nothing after 20 s: say so instead of 'loading' forever
+    setTimeout(() => { if (!pushReady && !pushError) pushError = 'OneSignal is taking too long to start (20 s). Check the internet connection, then close and reopen the app.'; }, 20000);
   }
   $bell.onclick = async () => {
-    if (!pushReady) { toast('Notifications are still loading, try again in a moment'); return; }
+    if (!pushReady) { toast(pushError || 'Notifications are still loading, try again in a moment', !!pushError); return; }
     const OS = window.OneSignal;
     try {
       if (pushOn()) {
