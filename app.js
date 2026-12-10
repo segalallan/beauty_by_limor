@@ -95,15 +95,23 @@
   }
 
   // ───────────── calculations (same formulas as AppSheet / Code.gs) ─────────────
+  // A service priced ₪0 in Prices (Design, Tip, Cancellation…) has its amount typed per visit.
+  // Products is ₪0 too, but it's priced by the products chosen.
+  function isAmountService(s) {
+    const p = data.ref.prices.find((x) => x.service === s);
+    return !!p && s !== 'Products' && Number(p.price) === 0;
+  }
+
   function calcCost(v) {
     const priceOf = {};
     data.ref.prices.forEach((p) => { priceOf[p.service] = p.price; });
     let total = 0;
-    v.services.forEach((s) => { if (s !== 'Fix' && priceOf[s] !== undefined) total += priceOf[s]; });
+    const amounts = v.amounts || {};
+    v.services.forEach((s) => {
+      if (s === 'Fix' || priceOf[s] === undefined) return;
+      total += isAmountService(s) ? Number(amounts[s]) || 0 : priceOf[s];
+    });
     if (v.services.includes('Fix')) total += (Number(v.fixes) || 0) * (priceOf.Fix || 0);
-    if (v.services.includes('Design')) total += Number(v.designFee) || 0;
-    if (v.services.includes('Cancellation')) total += Number(v.cancellationFee) || 0;
-    if (v.services.includes('Tip')) total += Number(v.tip) || 0;
     if (v.services.length) total -= Number(v.discount) || 0;
     if (v.services.includes('Products')) {
       const pp = {};
@@ -853,7 +861,7 @@
   function blankVisit() {
     return {
       id: tempId('tmp-'), isNew: true, name: '', date: localToday(), cost: 0, costBlank: true,
-      services: [], products: [], designFee: 0, cancellationFee: 0, discount: 0, tip: 0, fixes: 1, notes: '',
+      services: [], products: [], amounts: {}, discount: 0, fixes: 1, notes: '',
       paid: false, payments: [], totalPaid: 0, balance: 0, status: 'Unpaid'
     };
   }
@@ -875,7 +883,8 @@
     const draft = {
       name: visit.name, date: visit.date,
       services: visit.services.slice(), products: visit.products.slice(),
-      designFee: visit.designFee, cancellationFee: visit.cancellationFee || 0, tip: visit.tip, fixes: visit.fixes === '' ? 1 : visit.fixes,
+      // kept as text, the same as the boxes show it (so an untouched visit doesn't look edited)
+      amounts: Object.fromEntries(Object.entries(visit.amounts || {}).map(([k, n]) => [k, n ? String(n) : ''])), fixes: visit.fixes === '' ? 1 : visit.fixes,
       discount: visit.discount, notes: visit.notes
     };
     const isNew = !!visit.isNew;
@@ -896,10 +905,8 @@
       services.map((s) => '<button type="button" class="chip' + (draft.services.includes(s) ? ' on' : '') + '" data-v="' + esc(s) + '">' + esc(s) + '</button>').join('') +
       '</div></div>' +
       '<div class="field" id="wProducts"><span class="flabel">Products</span><input class="input" id="fProdSearch" placeholder="Search products…" dir="auto" style="margin-bottom:8px"><div class="chips" id="fProducts"></div></div>' +
-      '<div class="field" id="wDesign"><label for="fDesign">Design fee (₪)</label><input type="number" inputmode="decimal" id="fDesign" value="' + (draft.designFee || 0) + '"></div>' +
-      '<div class="field" id="wCancel"><label for="fCancel">Cancellation fee (₪)</label><input type="number" inputmode="decimal" id="fCancel" value="' + (draft.cancellationFee || '') + '"></div>' +
+      '<div id="wAmounts"></div>' +
       '<div class="field" id="wFixes"><label for="fFixes">Number of fixes</label><input type="number" inputmode="numeric" id="fFixes" value="' + (draft.fixes || 1) + '"></div>' +
-      '<div class="field" id="wTip"><label for="fTip">Tip (₪)</label><input type="number" inputmode="decimal" id="fTip" value="' + (draft.tip || '') + '"></div>' +
       '</div>';
     // rarely used → folded away (opens by itself when it has something in it)
     const hasExtras = !!(draft.notes || Number(draft.discount));
@@ -969,22 +976,32 @@
     function readInputs() {
       draft.name = $('#fName').value;
       draft.date = $('#fDate').value;
-      draft.designFee = $('#fDesign').value;
-      draft.cancellationFee = $('#fCancel').value;
+      $sheet.querySelectorAll('#wAmounts input[data-svc]').forEach((i) => { draft.amounts[i.dataset.svc] = i.value; });
       draft.fixes = $('#fFixes').value;
-      draft.tip = $('#fTip').value;
       draft.discount = $('#fDiscount').value;
       draft.notes = $('#fNotes').value;
+    }
+
+    // one amount box per ticked ₪0 service, in the order of the services (redrawn only when that list changes)
+    let amountsShown = null;
+    function drawAmounts() {
+      const list = draft.services.filter(isAmountService);
+      const key = list.join('|');
+      if (key === amountsShown) return;
+      amountsShown = key;
+      const box = $('#wAmounts');
+      box.innerHTML = list.map((svc) =>
+        '<div class="field"><label>' + esc(svc) + ' (₪)</label><input type="number" inputmode="decimal" data-svc="' + esc(svc) + '" placeholder="Amount" value="' +
+        (draft.amounts[svc] ? esc(String(draft.amounts[svc])) : '') + '"></div>').join('');
+      box.querySelectorAll('input').forEach((i) => { i.oninput = update; });
     }
 
     function update() {
       readInputs();
       const s = draft.services;
       show($('#wProducts'), s.includes('Products'));
-      show($('#wDesign'), s.includes('Design'));
-      show($('#wCancel'), s.includes('Cancellation'));
+      drawAmounts();
       show($('#wFixes'), s.includes('Fix'));
-      show($('#wTip'), s.includes('Tip'));
       show($('#wDiscount'), s.length > 0);
       if (mode === 'edit') $('#liveCost').textContent = s.length ? money(calcCost(draft)) : '—';
       drawPayments();
@@ -1016,7 +1033,7 @@
     let qpTip = null;          // null = not touched (use the visit's own tip)
     let qpTipOpen = false;
     let qpAmountTyped = null;  // an amount typed by hand wins over the automatic "what's left"
-    const savedTip = () => (visit.services.includes('Tip') ? Number(visit.tip) || 0 : 0);
+    const savedTip = () => (visit.services.includes('Tip') ? Number((visit.amounts || {}).Tip) || 0 : 0);
     const currentTip = () => (qpTip === null ? savedTip() : qpTip);
     function tipPending() { return mode === 'pay' && currentTip() !== savedTip(); }
     // cost / left with the tip being typed (before it's saved)
@@ -1076,13 +1093,16 @@
     /** Put the tip into the visit (Tip service + Tip column), the same way Edit services does. */
     function applyTipToDraft(tip) {
       const chip = $('#fServices .chip[data-v="Tip"]');
+      const box = $sheet.querySelector('#wAmounts input[data-svc="Tip"]');
       if (tip > 0) {
         if (!draft.services.includes('Tip')) { draft.services = draft.services.concat('Tip'); draft.services.sort((a, b) => services.indexOf(a) - services.indexOf(b)); }
-        $('#fTip').value = tip;
+        draft.amounts.Tip = String(tip);
+        if (box) box.value = tip;
         if (chip) chip.classList.add('on');
       } else {
         draft.services = draft.services.filter((x) => x !== 'Tip');
-        $('#fTip').value = '';
+        delete draft.amounts.Tip;
+        if (box) box.value = '';
         if (chip) chip.classList.remove('on');
       }
       update();
@@ -1184,8 +1204,14 @@
     function validate() {
       readInputs();
       if (!draft.name.trim()) { toast('Please enter a name', true); $('#fName').focus(); return false; }
-      if (draft.services.includes('Design') && draft.designFee === '') { toast('Design fee is required', true); return false; }
-      if (draft.services.includes('Cancellation') && !(Number(draft.cancellationFee) > 0)) { toast('Enter the cancellation fee', true); $('#fCancel').focus(); return false; }
+      // every ₪0 service needs its amount, or the receipt would have nothing to charge for it
+      const missing = draft.services.filter(isAmountService).find((svc) => !(Number(draft.amounts[svc]) > 0));
+      if (missing) {
+        toast('Enter the amount for ' + missing, true);
+        if (mode !== 'edit') { mode = 'edit'; applyMode(); }
+        const box = $sheet.querySelector('#wAmounts input[data-svc="' + CSS.escape(missing) + '"]'); if (box) box.focus();
+        return false;
+      }
       return true;
     }
 
@@ -1201,9 +1227,7 @@
         name: draft.name.trim(), date: draft.date || localToday(),
         services: s.slice(),
         products: s.includes('Products') ? draft.products.slice() : [],
-        designFee: s.includes('Design') ? Number(draft.designFee) || 0 : 0,
-        cancellationFee: s.includes('Cancellation') ? Number(draft.cancellationFee) || 0 : 0,
-        tip: s.includes('Tip') ? Number(draft.tip) || 0 : 0,
+        amounts: Object.fromEntries(s.filter(isAmountService).map((svc) => [svc, Number(draft.amounts[svc]) || 0])),
         fixes: s.includes('Fix') ? (Number(draft.fixes) || 1) : '',
         discount: s.length ? Number(draft.discount) || 0 : 0,
         notes: draft.notes, isNew: false,
@@ -1323,7 +1347,7 @@
         update();
       };
     });
-    ['#fDesign', '#fCancel', '#fFixes', '#fTip', '#fDiscount', '#fName', '#fDate', '#fNotes'].forEach((s) => { $(s).oninput = update; });
+    ['#fFixes', '#fDiscount', '#fName', '#fDate', '#fNotes'].forEach((s) => { $(s).oninput = update; });
     $('#fProdSearch').oninput = drawProducts;
 
     $('#saveBtn').onclick = () => {
