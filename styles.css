@@ -501,3 +501,10 @@ body.sheet-open .cards .card.current { border-color: var(--frost-edge); box-shad
   flex: none; width: 40px; height: 40px; border-radius: 50%; display: grid; place-items: center; color: var(--ink);
   background: rgba(255, 255, 255, .4); border: 1px solid var(--glass-edge); box-shadow: var(--glass-shine);
 }
+
+/* notification bell (top bar, next to refresh) */
+.topbar { gap: 4px; }
+.topbar .brand { flex: 1; min-width: 0; }
+.bell-btn { color: var(--muted); }
+.bell-btn.on { color: var(--ink); }
+.topbar:has(.bell-btn:not([hidden])) .save-status { right: 100px; }

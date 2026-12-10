@@ -182,7 +182,10 @@
 
   function adjustStockLocal(oldList, newList) {
     data.ref.products.forEach((p) => {
-      if (newList.includes(p.name) && !oldList.includes(p.name)) p.quantity -= 1;
+      if (newList.includes(p.name) && !oldList.includes(p.name)) {
+        p.quantity -= 1;
+        if (p.quantity === 0) setTimeout(() => toast('Out of stock: ' + p.name), 900); // after the "Saved" message
+      }
       if (oldList.includes(p.name) && !newList.includes(p.name)) p.quantity += 1;
     });
     persist();
@@ -1214,6 +1217,74 @@
     }
   }
 
+  // ───────────── notifications (OneSignal) ─────────────
+  const BELL_ON = '<svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/></svg>';
+  const BELL_OFF = '<svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8.7 3A6 6 0 0 1 18 8a21.3 21.3 0 0 0 .6 5"/><path d="M17 17H3s3-2 3-9a4.67 4.67 0 0 1 .3-1.7"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/><path d="m2 2 20 20"/></svg>';
+  const $bell = document.createElement('button');
+  $bell.className = 'icon-btn bell-btn';
+  $bell.hidden = true;
+  $bell.innerHTML = BELL_OFF;
+  $bell.setAttribute('aria-label', 'Turn on notifications');
+  $refresh.parentNode.insertBefore($bell, $refresh);
+  let pushStarted = false, pushReady = false;
+
+  function pushOn() {
+    try { return !!(pushReady && window.OneSignal && window.OneSignal.User.PushSubscription.optedIn); } catch (e) { return false; }
+  }
+  function updateBell() {
+    const on = pushOn();
+    $bell.innerHTML = on ? BELL_ON : BELL_OFF;
+    $bell.classList.toggle('on', on);
+    $bell.setAttribute('aria-label', on ? 'Notifications are on' : 'Turn on notifications');
+  }
+  function initPush() {
+    const appId = data && data.ref && data.ref.push && data.ref.push.appId;
+    if (!appId || pushStarted) return;
+    // iPhone: only a web app opened from the Home Screen can get notifications
+    if (!('serviceWorker' in navigator) || !('Notification' in window)) return;
+    pushStarted = true;
+    $bell.hidden = false;
+    const base = location.pathname.replace(/[^/]*$/, ''); // e.g. /beauty-app/ on GitHub Pages
+    window.OneSignalDeferred = window.OneSignalDeferred || [];
+    window.OneSignalDeferred.push(async (OneSignal) => {
+      await OneSignal.init({
+        appId,
+        serviceWorkerPath: base.slice(1) + 'push/onesignal/OneSignalSDKWorker.js',
+        serviceWorkerParam: { scope: base + 'push/onesignal/' }
+      });
+      pushReady = true;
+      // each phone is known by its person (Avi / Limor), so Apps Script can notify both
+      if (data.ref.user) await OneSignal.login(String(data.ref.user));
+      OneSignal.User.PushSubscription.addEventListener('change', updateBell);
+      updateBell();
+    });
+    const sdk = document.createElement('script');
+    sdk.src = 'https://cdn.onesignal.com/sdks/web/v16/OneSignalSDK.page.js';
+    sdk.defer = true;
+    document.head.appendChild(sdk);
+  }
+  $bell.onclick = async () => {
+    if (!pushReady) { toast('Notifications are still loading, try again in a moment'); return; }
+    const OS = window.OneSignal;
+    try {
+      if (pushOn()) {
+        await OS.User.PushSubscription.optOut();
+        toast('Notifications off');
+      } else {
+        await OS.Notifications.requestPermission();
+        if (OS.Notifications.permission) {
+          await OS.User.PushSubscription.optIn();
+          toast("Notifications on: you'll hear when a product runs out");
+        } else {
+          toast("Notifications are blocked. Allow them for this app in the phone's Settings.", true);
+        }
+      }
+    } catch (e) {
+      toast('Could not change notifications: ' + e.message, true);
+    }
+    updateBell();
+  };
+
   // ───────────── router ─────────────
   function route() {
     if (!store.get(KEY_STORAGE) || !data || !data.ref) {
@@ -1229,6 +1300,7 @@
     }
     document.body.classList.remove('login-open');
     setTopbarHeight();
+    initPush();
 
     const hash = location.hash.replace(/^#/, '') || 'today';
     const [path, query] = hash.split('?');

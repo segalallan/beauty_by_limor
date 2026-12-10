@@ -1,7 +1,7 @@
 // Service worker: keeps the app's own files available offline.
 // Network first (so updates show up right away), cache as a fallback.
 // Data from Google (the API) is never cached here.
-const CACHE = 'beauty-shell-v18';
+const CACHE = 'beauty-shell-v19';
 const SHELL = [
   './', './index.html', './styles.css', './app.js', './config.js', './manifest.webmanifest',
   './icons/icon-192.png', './icons/icon-512.png', './icons/apple-touch-icon.png'
