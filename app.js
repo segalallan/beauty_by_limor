@@ -340,8 +340,7 @@
     document.body.classList.add('login-open');
     $view.innerHTML =
       '<div class="login">' +
-      '<img src="icons/icon-192.png" alt="">' +
-      '<h1>Beauty by Limor</h1>' +
+      '<img src="icons/logo-full.svg" alt="Beauty by Limor">' +
       '<p>Enter your personal access key to continue.</p>' +
       '<input class="input" id="keyInput" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Access key">' +
       '<button class="btn" id="loginBtn">Sign in</button>' +

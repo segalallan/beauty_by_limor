@@ -508,3 +508,7 @@ body.sheet-open .cards .card.current { border-color: var(--frost-edge); box-shad
 .bell-btn { color: var(--muted); }
 .bell-btn.on { color: var(--ink); }
 .topbar:has(.bell-btn:not([hidden])) .save-status { right: 100px; }
+
+/* new logo: BL mark in the top bar, full logo on the sign-in screen */
+.brand-logo { width: 38px; height: 38px; border-radius: 0; object-fit: contain; }
+.login img { width: 150px; height: auto; border-radius: 0; margin-bottom: 18px; }
