@@ -102,6 +102,7 @@
     v.services.forEach((s) => { if (s !== 'Fix' && priceOf[s] !== undefined) total += priceOf[s]; });
     if (v.services.includes('Fix')) total += (Number(v.fixes) || 0) * (priceOf.Fix || 0);
     if (v.services.includes('Design')) total += Number(v.designFee) || 0;
+    if (v.services.includes('Cancellation')) total += Number(v.cancellationFee) || 0;
     if (v.services.includes('Tip')) total += Number(v.tip) || 0;
     if (v.services.length) total -= Number(v.discount) || 0;
     if (v.services.includes('Products')) {
@@ -748,7 +749,7 @@
   function blankVisit() {
     return {
       id: tempId('tmp-'), isNew: true, name: '', date: localToday(), cost: 0, costBlank: true,
-      services: [], products: [], designFee: 0, discount: 0, tip: 0, fixes: 1, notes: '',
+      services: [], products: [], designFee: 0, cancellationFee: 0, discount: 0, tip: 0, fixes: 1, notes: '',
       paid: false, payments: [], totalPaid: 0, balance: 0, status: 'Unpaid'
     };
   }
@@ -770,7 +771,7 @@
     const draft = {
       name: visit.name, date: visit.date,
       services: visit.services.slice(), products: visit.products.slice(),
-      designFee: visit.designFee, tip: visit.tip, fixes: visit.fixes === '' ? 1 : visit.fixes,
+      designFee: visit.designFee, cancellationFee: visit.cancellationFee || 0, tip: visit.tip, fixes: visit.fixes === '' ? 1 : visit.fixes,
       discount: visit.discount, notes: visit.notes
     };
     const isNew = !!visit.isNew;
@@ -791,6 +792,7 @@
       '</div></div>' +
       '<div class="field" id="wProducts"><span class="flabel">Products</span><input class="input" id="fProdSearch" placeholder="Search products…" dir="auto" style="margin-bottom:8px"><div class="chips" id="fProducts"></div></div>' +
       '<div class="field" id="wDesign"><label for="fDesign">Design fee (₪)</label><input type="number" inputmode="decimal" id="fDesign" value="' + (draft.designFee || 0) + '"></div>' +
+      '<div class="field" id="wCancel"><label for="fCancel">Cancellation fee (₪)</label><input type="number" inputmode="decimal" id="fCancel" value="' + (draft.cancellationFee || '') + '"></div>' +
       '<div class="field" id="wFixes"><label for="fFixes">Number of fixes</label><input type="number" inputmode="numeric" id="fFixes" value="' + (draft.fixes || 1) + '"></div>' +
       '<div class="field" id="wTip"><label for="fTip">Tip (₪)</label><input type="number" inputmode="decimal" id="fTip" value="' + (draft.tip || '') + '"></div>' +
       '</div>';
@@ -863,6 +865,7 @@
       draft.name = $('#fName').value;
       draft.date = $('#fDate').value;
       draft.designFee = $('#fDesign').value;
+      draft.cancellationFee = $('#fCancel').value;
       draft.fixes = $('#fFixes').value;
       draft.tip = $('#fTip').value;
       draft.discount = $('#fDiscount').value;
@@ -874,6 +877,7 @@
       const s = draft.services;
       show($('#wProducts'), s.includes('Products'));
       show($('#wDesign'), s.includes('Design'));
+      show($('#wCancel'), s.includes('Cancellation'));
       show($('#wFixes'), s.includes('Fix'));
       show($('#wTip'), s.includes('Tip'));
       show($('#wDiscount'), s.length > 0);
@@ -1076,6 +1080,7 @@
       readInputs();
       if (!draft.name.trim()) { toast('Please enter a name', true); $('#fName').focus(); return false; }
       if (draft.services.includes('Design') && draft.designFee === '') { toast('Design fee is required', true); return false; }
+      if (draft.services.includes('Cancellation') && !(Number(draft.cancellationFee) > 0)) { toast('Enter the cancellation fee', true); $('#fCancel').focus(); return false; }
       return true;
     }
 
@@ -1092,6 +1097,7 @@
         services: s.slice(),
         products: s.includes('Products') ? draft.products.slice() : [],
         designFee: s.includes('Design') ? Number(draft.designFee) || 0 : 0,
+        cancellationFee: s.includes('Cancellation') ? Number(draft.cancellationFee) || 0 : 0,
         tip: s.includes('Tip') ? Number(draft.tip) || 0 : 0,
         fixes: s.includes('Fix') ? (Number(draft.fixes) || 1) : '',
         discount: s.length ? Number(draft.discount) || 0 : 0,
@@ -1212,7 +1218,7 @@
         update();
       };
     });
-    ['#fDesign', '#fFixes', '#fTip', '#fDiscount', '#fName', '#fDate', '#fNotes'].forEach((s) => { $(s).oninput = update; });
+    ['#fDesign', '#fCancel', '#fFixes', '#fTip', '#fDiscount', '#fName', '#fDate', '#fNotes'].forEach((s) => { $(s).oninput = update; });
     $('#fProdSearch').oninput = drawProducts;
 
     $('#saveBtn').onclick = () => {
@@ -1367,7 +1373,8 @@
         await OneSignal.init({
           appId,
           serviceWorkerPath: base.slice(1) + 'push/onesignal/OneSignalSDKWorker.js',
-          serviceWorkerParam: { scope: base + 'push/onesignal/' }
+          serviceWorkerParam: { scope: base + 'push/onesignal/' },
+          welcomeNotification: { disable: true } // no "Thanks for subscribing" message (it can't use the BL badge)
         });
         pushReady = true;
         // each phone is known by its person (Avi / Limor), so Apps Script can notify both
