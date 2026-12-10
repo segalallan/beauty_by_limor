@@ -713,9 +713,11 @@
     stockTimer = setTimeout(flushStock, 700); // quick taps are sent as one change
   }
 
+  const r2 = (n) => Math.round((Number(n) || 0) * 100) / 100; // 40.2542… → 40.25
+
   // Product popup: everything about one product, editable except the code
   function editProduct(p) {
-    const num = (id, label, val, mode) => '<div class="field"><label for="' + id + '">' + label + '</label><input type="number" inputmode="' + (mode || 'decimal') + '" id="' + id + '" value="' + (val === undefined || val === null ? '' : val) + '"></div>';
+    const num = (id, label, val, mode) => '<div class="field"><label for="' + id + '">' + label + '</label><input type="number" step="0.01" inputmode="' + (mode || 'decimal') + '" id="' + id + '" value="' + (val === undefined || val === null ? '' : val) + '"></div>';
     const qtyWas = p.quantity;
     openSheet(
       '<h2 dir="auto">' + esc(p.name) + '</h2>' +
@@ -723,7 +725,7 @@
       '<div class="group">' +
       '<div class="field"><label for="ePHe">Name (Hebrew)</label><input type="text" id="ePHe" dir="rtl" value="' + esc(p.name) + '"></div>' +
       '<div class="field"><label for="ePEn">Name (English)</label><input type="text" id="ePEn" dir="ltr" value="' + esc(p.english || '') + '"></div>' +
-      '<div class="two">' + num('ePPrice', 'Selling price (₪)', p.price) + num('ePCost', 'Cost (₪)', p.cost) + '</div>' +
+      '<div class="two">' + num('ePPrice', 'Selling price (₪)', r2(p.price)) + num('ePCost', 'Cost (₪)', r2(p.cost)) + '</div>' +
       '<div class="field"><span class="flabel">Quantity</span><div class="stepper big">' +
       '<button type="button" class="step" id="ePMinus" aria-label="One less">−</button>' +
       '<input type="number" inputmode="numeric" id="ePQty" value="' + p.quantity + '">' +
@@ -739,7 +741,7 @@
         el.querySelector('#ePCancel').onclick = close;
         el.querySelector('#ePSave').onclick = () => {
           const he = $he.value.trim(), en = el.querySelector('#ePEn').value.trim();
-          const price = Number(el.querySelector('#ePPrice').value) || 0, cost = Number(el.querySelector('#ePCost').value) || 0;
+          const price = r2(Number(el.querySelector('#ePPrice').value) || 0), cost = r2(Number(el.querySelector('#ePCost').value) || 0);
           const quantity = Math.max(0, Math.round(Number($qty.value) || 0));
           if (!he) { toast('The Hebrew name is required', true); $he.focus(); return; }
           if (he !== p.name && (data.ref.products || []).some((x) => x !== p && x.name === he)) { toast('Another product already has this name', true); return; }
@@ -755,8 +757,11 @@
             action: 'saveProduct', label: 'Saving ' + he,
             payload: () => ({ name: oldName, he, en, price, cost, quantity, quantityWas: qtyWas }),
             onOk: (r) => {
-              if (!r || typeof r.quantity !== 'number' || stockPending[r.name]) return;
+              if (!r || typeof r.quantity !== 'number') return;
               const x = (data.ref.products || []).find((y) => y.name === r.name);
+              // the sheet's cost (its formula may have recalculated from a new selling price)
+              if (x && typeof r.cost === 'number' && x.cost !== r.cost) { x.cost = r.cost; persist(); }
+              if (stockPending[r.name]) return;
               if (x && x.quantity !== r.quantity) { x.quantity = r.quantity; persist(); if (state.route === 'prices' && !$modalRoot.children.length) renderPrices(); }
             }
           });
