@@ -146,13 +146,24 @@
   }
 
   const inThisMonth = (v) => !!(v && v.name && v.date && v.date.slice(0, 7) === localToday().slice(0, 7));
+  // this week = Sunday to Saturday (same as weekRange_ in API.gs)
+  function weekRange() {
+    const d = new Date(localToday() + 'T12:00:00');
+    const iso = (x) => x.getFullYear() + '-' + String(x.getMonth() + 1).padStart(2, '0') + '-' + String(x.getDate()).padStart(2, '0');
+    const start = new Date(d); start.setDate(d.getDate() - d.getDay());
+    const end = new Date(start); end.setDate(start.getDate() + 6);
+    return [iso(start), iso(end)];
+  }
+  const inThisWeek = (v) => { if (!v || !v.name || !v.date) return false; const [a, b] = weekRange(); return v.date >= a && v.date <= b; };
 
-  /** Keep the "December: ₪X · N clients" line right without re-reading the sheet. */
+  /** Keep the week and month totals right without re-reading the sheet. */
   function adjustMonth(prev, next) {
-    if (!data.unpaid || !data.unpaid.month) return;
-    const m = data.unpaid.month;
-    if (inThisMonth(prev)) { m.total -= prev.cost || 0; m.count -= 1; }
-    if (inThisMonth(next)) { m.total += next.cost || 0; m.count += 1; }
+    if (!data.unpaid) return;
+    [[data.unpaid.month, inThisMonth], [data.unpaid.week, inThisWeek]].forEach(([m, isIn]) => {
+      if (!m) return;
+      if (isIn(prev)) { m.total -= prev.cost || 0; m.count -= 1; }
+      if (isIn(next)) { m.total += next.cost || 0; m.count += 1; }
+    });
   }
 
   // ───────────── ₪1,000 day: streamers, once a day, on the phone that made the save ─────────────
@@ -452,18 +463,40 @@
   }
   const needsPrice = (v) => !(v.cost > 0);
 
-  function cardHtml(v, amountField, hideDate) {
-    const amount = amountField === 'balance' ? v.balance : v.cost;
-    const showAmount = !(amountField === 'cost' && v.costBlank);
-    const noPrice = amountField === 'balance' && needsPrice(v);
-    const cls = amountField === 'cost' ? statusClass(v.status) : (noPrice ? 'noprice' : v.status === 'Partial' ? 'partial' : '');
-    const sub = [hideDate ? '' : dmy(v.date), v.services.join(', ')].filter(Boolean).join(' · ');
+  const CHECK = '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>';
+  const shortDate = (iso) => iso ? new Date(iso + 'T12:00:00').toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short' }) : '';
+  const plural = (n, word) => n + ' ' + word + (n === 1 ? '' : 's');
+
+  /**
+   * One client card. The circle shows where the visit stands: green ✓ paid, amber initials still owes,
+   * plain initials no service yet. On the right: what is paid / owed, or what's missing.
+   * `where` is 'today' (amounts are the visit's cost) or 'unpaid' (amounts are what's left, with the date).
+   */
+  function cardHtml(v, where) {
+    const noService = !v.services.length;
+    const noPrice = !noService && needsPrice(v);
+    const paid = !noService && !noPrice && v.status === 'Paid';
+    const left = Math.max(v.balance, 0);
+    let state, right;
+    if (noService) {
+      state = 'none';
+      right = '<span class="svc-pill">+ Service</span>';
+    } else if (noPrice) {
+      state = 'owes';
+      right = '<div class="card-amount owes">No price<small>add the amount</small></div>';
+    } else if (paid) {
+      state = 'paid';
+      right = '<div class="card-amount">' + money(v.cost) + '<small class="paid">Paid</small></div>';
+    } else {
+      state = 'owes';
+      right = '<div class="card-amount owes">' + money(left) + '<small>' + (v.totalPaid > 0 ? 'of ' + money(v.cost) + ' left' : 'owes all') + '</small></div>';
+    }
+    const services = noService ? 'No service yet' : v.services.join(', ');
+    const sub = where === 'unpaid' ? [shortDate(v.date), services].filter(Boolean).join(' · ') : services;
     return '<button class="card" data-id="' + esc(v.id) + '">' +
-      '<div class="avatar" dir="auto">' + esc(initials(v.name)) + '</div>' +
-      '<div class="card-main"><div class="card-name" dir="auto">' + esc(v.name) + '</div>' +
-      '<div class="card-sub">' + esc(sub) + '</div></div>' +
-      '<div class="card-amount ' + cls + '">' + (noPrice ? 'No price' : showAmount ? money(amount) : '') +
-      '<small>' + (noPrice ? (v.services.length ? 'add the amount' : 'add a service') : amountField === 'balance' ? 'left to pay' : (v.costBlank ? '' : v.status)) + '</small></div>' +
+      '<div class="avatar ' + state + '"' + (state === 'paid' ? ' aria-label="Paid">' + CHECK : '>' + esc(initials(v.name))) + '</div>' +
+      '<div class="card-main"><div class="card-name"><bdi>' + esc(v.name) + '</bdi></div>' +
+      '<div class="card-sub">' + esc(sub) + '</div></div>' + right +
       '</button>';
   }
 
@@ -627,12 +660,30 @@
     }
     const shownTotal = countTo(d.summary.total, d.summary.count, d.date);
     const list = d.visits.length
-      ? '<div class="cards">' + d.visits.map((v) => cardHtml(v, 'cost', true)).join('') + '</div>'
-      : '<div class="empty"><div class="big">🌿</div>No clients for today yet.</div>';
+      ? '<div class="cards">' + d.visits.map((v) => cardHtml(v, 'today')).join('') + '</div>'
+      : '<div class="empty">No clients today yet.<br><a class="btn small" href="#new">Add client</a></div>';
+    const u = data.unpaid || {};
+    const row = (total, count, label) => '<div class="tot-row"><span class="tot">' + (total === null ? '—' : money(total)) + '</span>' +
+      '<span class="tot-n">' + (count === null ? '' : plural(count, 'client')) + '</span><span class="tot-l">' + esc(label) + '<i></i></span></div>';
     $view.innerHTML =
-      '<div class="summary sticky compact"><div class="value">Today: <span id="todayTotal">' + money(shownTotal.from) + '</span> · <span id="todayCount">' + shownTotal.fromCount + '</span> clients</div>' +
-      '<div class="label">' + esc(dmy(d.date)) + '</div></div>' +
+      // Today / this week / this month, all the same look; tap to fold down to just today (remembered)
+      '<div class="summary sticky totals' + (totalsOpen ? ' open' : '') + '">' +
+      '<button type="button" class="tot-row tot-today" aria-expanded="' + totalsOpen + '" aria-label="Show or hide the week and month totals">' +
+      '<span class="tot" id="todayTotal">' + money(shownTotal.from) + '</span>' +
+      '<span class="tot-n"><span id="todayCount">' + shownTotal.fromCount + '</span> ' + (d.summary.count === 1 ? 'client' : 'clients') + '</span>' +
+      '<span class="tot-l">Today<i><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg></i></span></button>' +
+      '<div class="tot-more">' +
+      row(u.week ? u.week.total : null, u.week ? u.week.count : null, 'This week') +
+      row(u.month ? u.month.total : null, u.month ? u.month.count : null, monthName(localToday())) +
+      '</div></div>' +
       list;
+    const box = $view.querySelector('.totals');
+    box.querySelector('.tot-today').onclick = () => {
+      totalsOpen = !totalsOpen; store.set('bbl.totalsOpen', totalsOpen);
+      box.classList.toggle('open', totalsOpen);
+      box.querySelector('.tot-today').setAttribute('aria-expanded', totalsOpen);
+      if (sheet.open) placeStrip();
+    };
     bindCards('today');
     shownTotal.run();
   }
@@ -640,14 +691,11 @@
   function renderUnpaid() {
     const d = data.unpaid;
     if (!d) { $view.innerHTML = skeleton(5); scheduleSync(0); return; }
-    const owed = d.visits.reduce((s, v) => s + v.balance, 0);
     $view.innerHTML =
-      // same slim, sticky card as Today's total (the month name says it's this month)
-      '<div class="summary sticky compact month"><div class="value">' + esc(monthName(localToday())) + ': ' + money(d.month.total) + ' · ' + d.month.count + ' clients</div></div>' +
       (d.visits.length
-        ? '<div class="section-title">' + d.visits.length + ' unpaid · ' + money(owed) + ' to collect</div>' +
+        ? '<p class="list-hint">Swipe a card left when the client pays.</p>' +
           '<div class="cards">' + d.visits.map(swipeCardHtml).join('') + '</div>'
-        : '<div class="empty"><div class="big">✨</div>Everything is paid.</div>');
+        : '<div class="empty">Everyone has paid.</div>');
     bindCards('unpaid');
     bindSwipePay();
   }
@@ -668,12 +716,12 @@
   }
 
   function swipeCardHtml(v) {
-    if (needsPrice(v) || !(v.balance > 0)) return cardHtml(v, 'balance'); // nothing to pay in full yet
+    if (needsPrice(v) || !(v.balance > 0)) return cardHtml(v, 'unpaid'); // nothing to pay in full yet
     const icon = { bit: METHOD_ICONS.bit, paybox: METHOD_ICONS.paybox, bank: METHOD_ICONS.bank };
     return '<div class="swipe-wrap" data-sw="' + esc(v.id) + '"><div class="swipe-acts">' +
       quickMethods().map((q) => '<button type="button" class="swipe-act ' + q.kind + '" data-m="' + esc(q.method) + '" aria-label="Paid ' +
         esc(money(v.balance)) + ' with ' + esc(q.method) + '">' + icon[q.kind] + '<span>' + esc(q.method) + '</span></button>').join('') +
-      '</div>' + cardHtml(v, 'balance') + '</div>';
+      '</div>' + cardHtml(v, 'unpaid') + '</div>';
   }
 
   function bindSwipePay() {
@@ -790,6 +838,29 @@
     const last = ((data.ref && data.ref.lastMethods) || {})[methodKey(visit.name)];
     const m = own || last;
     return m && ms.includes(m) ? m : null;
+  }
+
+  // Today's totals box: open (today, week, month) or folded to today only — remembered on this phone
+  let totalsOpen = store.get('bbl.totalsOpen') !== false;
+
+  // the eye in the top bar hides the totals (all three) when showing the app to someone — remembered too
+  const $eye = document.getElementById('eyeBtn');
+  function applyHideTotals(on) {
+    document.body.classList.toggle('hide-totals', on);
+    $eye.setAttribute('aria-pressed', on);
+    $eye.setAttribute('aria-label', on ? 'Show totals' : 'Hide totals');
+  }
+  applyHideTotals(store.get('bbl.hideTotals') === true);
+  $eye.onclick = () => { const on = !document.body.classList.contains('hide-totals'); store.set('bbl.hideTotals', on); applyHideTotals(on); };
+
+  // the top bar names the screen you're on (the BL mark stays as the brand)
+  const SCREENS = { today: 'Today', unpaid: 'Unpaid', prices: 'Prices' };
+  function setScreenTitle(name) {
+    document.getElementById('screenTitle').textContent = SCREENS[name] || 'Beauty by Limor';
+    document.getElementById('screenSub').textContent = name === 'today'
+      ? new Date().toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long' }) : '';
+    $eye.hidden = name !== 'today'; // the totals only live on Today
+    setTopbarHeight();
   }
 
   // Prices tab: a sliding Services | Products switch at the top
@@ -1818,6 +1889,7 @@
     state.form = null;
     state.formPreview = null;
     document.querySelectorAll('.tabbar a').forEach((a) => a.classList.toggle('active', a.dataset.tab === under));
+    setScreenTitle(under);
     $modalRoot.innerHTML = '';
 
     if (!isSheet) {

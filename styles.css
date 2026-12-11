@@ -664,3 +664,117 @@ body.sheet-open .swipe-acts { visibility: hidden; }
 
 /* Add payment: the client's usual method, picked in advance */
 .usual-tag { float: right; font-size: 12px; color: #1f5f66; background: #dceef0; border-radius: 99px; padding: 1px 9px; }
+
+/* client names start on the left, Hebrew ones too (dir=auto alone would push Hebrew to the right) */
+.card-name, .card-sub { text-align: left; }
+
+/* ═════════════════════════ Redesign (Dec 2026) ═════════════════════════
+   One font for Hebrew and English, solid cards instead of frosted glass, rose for actions,
+   amber = owed, green = paid / income. Screen name in the top bar. */
+@font-face { font-family: 'Assistant'; font-style: normal; font-display: swap; font-weight: 400; src: url(fonts/assistant-hebrew-400-normal.woff2) format('woff2'); unicode-range: U+0307-0308, U+0590-05FF, U+200C-2010, U+20AA, U+25CC, U+FB1D-FB4F; }
+@font-face { font-family: 'Assistant'; font-style: normal; font-display: swap; font-weight: 600; src: url(fonts/assistant-hebrew-600-normal.woff2) format('woff2'); unicode-range: U+0307-0308, U+0590-05FF, U+200C-2010, U+20AA, U+25CC, U+FB1D-FB4F; }
+@font-face { font-family: 'Assistant'; font-style: normal; font-display: swap; font-weight: 700; src: url(fonts/assistant-hebrew-700-normal.woff2) format('woff2'); unicode-range: U+0307-0308, U+0590-05FF, U+200C-2010, U+20AA, U+25CC, U+FB1D-FB4F; }
+@font-face { font-family: 'Assistant'; font-style: normal; font-display: swap; font-weight: 800; src: url(fonts/assistant-hebrew-800-normal.woff2) format('woff2'); unicode-range: U+0307-0308, U+0590-05FF, U+200C-2010, U+20AA, U+25CC, U+FB1D-FB4F; }
+@font-face { font-family: 'Assistant'; font-style: normal; font-display: swap; font-weight: 400; src: url(fonts/assistant-latin-400-normal.woff2) format('woff2'); unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD; }
+@font-face { font-family: 'Assistant'; font-style: normal; font-display: swap; font-weight: 600; src: url(fonts/assistant-latin-600-normal.woff2) format('woff2'); unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD; }
+@font-face { font-family: 'Assistant'; font-style: normal; font-display: swap; font-weight: 700; src: url(fonts/assistant-latin-700-normal.woff2) format('woff2'); unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD; }
+@font-face { font-family: 'Assistant'; font-style: normal; font-display: swap; font-weight: 800; src: url(fonts/assistant-latin-800-normal.woff2) format('woff2'); unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD; }
+
+:root {
+  --bg: #f9e8ec;
+  --surface: #fffbfc;
+  --ink: #2b1d24;
+  --muted: #6b5560;
+  --line: #f1e3e7;
+  --accent: #b4506a;          /* rose: buttons, active tab, selected chips */
+  --accent-soft: #f6dce3;
+  --green: #2f7d4f;           /* paid / income */
+  --orange: #a0530c;          /* owed */
+  --frost-edge: #f1e3e7;
+  --frost-blur: none;
+  --card-shadow: 0 1px 2px rgba(43, 29, 36, .06);
+  font-family: 'Assistant', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif;
+}
+html, body { background: var(--bg); }
+
+/* top bar: BL mark + screen name (+ date on Today); solid, no blur */
+.topbar { background: var(--bg); -webkit-backdrop-filter: none; backdrop-filter: none; border-bottom: 1px solid #ecd3da; padding-top: calc(8px + var(--safe-top)); padding-bottom: 8px; }
+.brand { gap: 10px; }
+.brand-logo { width: 30px; height: 30px; }
+.screen-head { min-width: 0; }
+.screen-title { margin: 0; font-size: 23px; font-weight: 800; line-height: 1.1; color: var(--ink); }
+.screen-sub { font-size: 13.5px; color: var(--muted); }
+.screen-sub:empty { display: none; }
+.icon-btn { width: 44px; height: 44px; }
+.eye-btn { color: var(--muted); }
+.eye-btn .eye-off, body.hide-totals .eye-btn .eye-on { display: none; }
+body.hide-totals .eye-btn .eye-off { display: block; }
+.topbar:has(.bell-btn:not([hidden])) .save-status { right: 140px; }
+.topbar .save-status { left: 50px; background: var(--bg); }
+
+/* tab bar: solid, rose for the screen you're on */
+.tabbar { background: var(--surface); -webkit-backdrop-filter: none; backdrop-filter: none; border-top: 1px solid var(--line); }
+.tabbar a { font-size: 12px; font-weight: 600; }
+.tabbar a.active { color: var(--accent); }
+
+/* solid surfaces everywhere the list lives */
+.card, .group, .summary, .seg, .prod-row, .prod-none, .prod-mag, .prod-bar .prod-sort, .prod-search input { -webkit-backdrop-filter: none; backdrop-filter: none; }
+.card { background: var(--surface); border: 0; border-radius: 16px; box-shadow: var(--card-shadow); padding: 12px 14px; }
+.card:active { background: #fff; }
+.group { background: var(--surface); border: 0; box-shadow: var(--card-shadow); }
+.prod-row { background: var(--surface); border: 0; box-shadow: var(--card-shadow); }
+.seg { background: var(--surface); border: 0; box-shadow: var(--card-shadow); }
+.seg-pill { background: var(--accent); box-shadow: none; }
+.seg button.on { color: #fff; }
+.prod-mag, .prod-bar .prod-sort, .prod-search input { background: var(--surface); border-color: var(--line); }
+
+/* cards: status circle, name, services, amount */
+.avatar { font-weight: 700; }
+.avatar.paid { background: #e3f2e8; color: var(--green); }
+.avatar.owes { background: #fbebd9; color: var(--orange); }
+.avatar.none { background: #f1e6e9; color: var(--muted); }
+.card-name { font-size: 17px; font-weight: 700; }
+.card-sub { font-size: 14px; }
+.card-amount { font-size: 17px; font-weight: 700; color: var(--ink); }
+.card-amount.owes { color: var(--orange); }
+.card-amount small { font-size: 13px; font-weight: 400; color: var(--muted); }
+.card-amount small.paid { color: var(--green); font-weight: 600; }
+.svc-pill { flex: none; font-size: 14px; font-weight: 600; color: var(--muted); border: 1.5px solid #dccbd0; border-radius: 99px; padding: 5px 12px; }
+
+/* Today: the totals box (today, this week, this month — same look), sticky under the top bar */
+.summary.totals { display: block; padding: 4px 14px 4px 16px; margin-bottom: 12px; border-radius: 16px; background: var(--surface); box-shadow: 0 6px 14px -10px rgba(120, 50, 75, .3); }
+.tot-row { display: grid; grid-template-columns: 96px minmax(0, 1fr) auto; align-items: baseline; column-gap: 12px; padding: 6px 0; }
+.tot-today { width: 100%; border: 0; background: transparent; font: inherit; color: inherit; text-align: left; cursor: pointer; -webkit-tap-highlight-color: transparent; }
+.tot-more { display: none; }
+.totals.open .tot-more { display: block; }
+.tot-more .tot-row { border-top: 1px solid var(--line); }
+.tot { position: relative; font-size: 24px; font-weight: 800; color: var(--green); letter-spacing: -.3px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.tot-n { font-size: 15px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tot-l { display: flex; align-items: center; gap: 4px; font-size: 15px; font-weight: 600; white-space: nowrap; }
+.tot-l i { display: flex; width: 18px; color: var(--muted); transition: transform .2s; }
+.totals.open .tot-today .tot-l i { transform: rotate(180deg); }
+/* the eye: the numbers stay in place (so nothing jumps) but can't be read */
+body.hide-totals .tot { color: transparent; }
+body.hide-totals .tot::after { content: '₪ ••••'; position: absolute; left: 0; top: 0; color: var(--green); }
+@media (prefers-reduced-motion: reduce) { .tot-l i { transition: none; } }
+
+/* Unpaid: just the list */
+.list-hint { margin: 2px 4px 10px; font-size: 14px; color: var(--muted); }
+
+/* buttons: rose for the main action, outlined for secondary, the edit button flat */
+.btn { background: var(--accent); border-color: var(--accent); }
+.btn.secondary { background: var(--surface); color: var(--ink); border-color: #e6d3d9; }
+.btn.danger { background: var(--surface); }
+.btn-edit, .visit-sheet .btn-edit { background: var(--surface); border: 1.5px solid #e6d3d9; box-shadow: none; }
+.btn-edit:active, .visit-sheet .btn-edit:active { transform: none; box-shadow: none; background: #fff; }
+.chip.on, .visit-sheet .chip.on, .sheet .chip.on { background: var(--accent); border-color: var(--accent); color: #fff; }
+.sheet-foot .btn:not(.secondary) { box-shadow: 0 8px 18px rgba(142, 58, 81, .25); }
+.empty .btn { margin-top: 14px; width: auto; }
+
+/* swipe-to-pay: soft tints of each app's own colour */
+.swipe-wrap .card { background: var(--surface); }
+.swipe-act.bit { background: #ddf3f4; color: #00707a; }
+.swipe-act.paybox { background: #e4eafb; color: #2747a6; }
+.swipe-act.bank { background: #fce3e6; color: #b5051a; }
+.usual-tag { color: #00707a; background: #ddf3f4; }
+.icon-btn[hidden] { display: none; } /* the eye only shows on Today (and the bell until notifications are set up) */

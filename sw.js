@@ -1,10 +1,12 @@
 // Service worker: keeps the app's own files available offline.
 // Network first (so updates show up right away), cache as a fallback.
 // Data from Google (the API) is never cached here.
-const CACHE = 'beauty-shell-v34';
+const CACHE = 'beauty-shell-v36';
 const SHELL = [
   './', './index.html', './styles.css', './app.js', './config.js', './manifest.webmanifest',
-  './icons/icon-192.png', './icons/icon-512.png', './icons/apple-touch-icon.png', './icons/logo-mark.svg', './icons/logo-full.svg'
+  './icons/icon-192.png', './icons/icon-512.png', './icons/apple-touch-icon.png', './icons/logo-mark.svg', './icons/logo-full.svg',
+  // the Assistant font (Hebrew + English), so it also shows offline
+  ...[400, 600, 700, 800].flatMap((w) => ['./fonts/assistant-hebrew-' + w + '-normal.woff2', './fonts/assistant-latin-' + w + '-normal.woff2'])
 ];
 
 self.addEventListener('install', (e) => {
