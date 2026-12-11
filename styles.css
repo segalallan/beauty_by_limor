@@ -596,3 +596,12 @@ body.sheet-open .cards .card.current { border-color: var(--frost-edge); box-shad
 /* Unpaid: a past visit that still needs a service or a price */
 .card-amount.noprice { color: var(--orange); font-size: 15px; }
 .two { display: grid; grid-template-columns: 1fr 1fr; gap: 0 12px; }
+
+/* ₪1,000 day celebration */
+.party-fx { position: fixed; top: 0; left: 0; width: 100vw; height: 100vh; pointer-events: none; overflow: hidden; z-index: 9999; }
+.party-fx > div { position: absolute; left: 0; top: 0; will-change: transform; }
+.party-bit { border-radius: 1px; }
+.party-wig { transform-origin: top center; animation: partyWig .6s ease-in-out infinite; }
+@keyframes partyWig { 0%, 100% { transform: rotate(-14deg); } 50% { transform: rotate(14deg); } }
+.summary.party-pop { animation: partyPop .45s ease; }
+@keyframes partyPop { 40% { transform: scale(1.06); } }
