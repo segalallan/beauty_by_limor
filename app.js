@@ -13,7 +13,8 @@
   const KEY_STORAGE = 'bbl.key';
   const DATA_STORAGE = 'bbl.data.v2';
   const STALE_MS = 2 * 60 * 1000; // background check for other people's changes: on open, on ↻, and when data is older than this
-  const AUTO_SYNC_MS = 2 * 60 * 1000; // ...and every 2 minutes while the app is open
+  const AUTO_SYNC_MS = 2 * 60 * 1000; // ...and every 2 minutes while the app is open (catches edits typed straight into the sheet)
+  const CHANGE_CHECK_MS = 10 * 1000; // every 10 s: "did the other phone save anything?" — a full sync only if it did
   const UNPAID_FROM_ROW = 1856; // keep in sync with Code.gs
 
   const $view = document.getElementById('view');
@@ -348,7 +349,7 @@
     try {
       const d = await api('sync');
       if (queueRunning || queue.length || stockWaiting()) return; // newer local changes on the way; try again after them
-      data = { ref: d.ref, today: d.today, unpaid: d.unpaid, syncedAt: Date.now() };
+      data = { ref: d.ref, today: d.today, unpaid: d.unpaid, change: d.change, syncedAt: Date.now() };
       persist();
       // refresh the visible list (never a form, so typed text is never lost)
       if (!$modalRoot.children.length) {
@@ -423,7 +424,7 @@
       store.set(KEY_STORAGE, key);
       try {
         const d = await api('sync');
-        data = { ref: d.ref, today: d.today, unpaid: d.unpaid, syncedAt: Date.now() };
+        data = { ref: d.ref, today: d.today, unpaid: d.unpaid, change: d.change, syncedAt: Date.now() };
         persist();
         document.body.classList.remove('login-open');
         if (location.hash === '#today') route(); else location.hash = '#today';
@@ -639,9 +640,150 @@
       '<div class="summary sticky compact month"><div class="value">' + esc(monthName(localToday())) + ': ' + money(d.month.total) + ' · ' + d.month.count + ' clients</div></div>' +
       (d.visits.length
         ? '<div class="section-title">' + d.visits.length + ' unpaid · ' + money(owed) + ' to collect</div>' +
-          '<div class="cards">' + d.visits.map((v) => cardHtml(v, 'balance')).join('') + '</div>'
+          '<div class="cards">' + d.visits.map(swipeCardHtml).join('') + '</div>'
         : '<div class="empty"><div class="big">✨</div>Everything is paid.</div>');
     bindCards('unpaid');
+    bindSwipePay();
+  }
+
+  // ───────────── Unpaid: swipe a card left → Limor's Bit / PayBox / Bank transfer, paid in full ─────────────
+  const SWIPE_W = 3 * 64 + 2 * 6; // three 64px buttons with 6px gaps
+  let swipeOpenId = null;
+
+  // the three quick methods, matched to the names in the Methods list (falls back to a similar one)
+  function quickMethods() {
+    const ms = (data.ref && data.ref.methods) || [];
+    const find = (...tests) => { for (const t of tests) { const m = ms.find((x) => t(String(x).toLowerCase())); if (m) return m; } return null; };
+    return [
+      { kind: 'bit', method: find((x) => x.includes('bit') && x.includes('limor'), (x) => x.includes('bit')) },
+      { kind: 'paybox', method: find((x) => x.includes('paybox')) },
+      { kind: 'bank', method: find((x) => x.includes('bank') || x.includes('transfer')) }
+    ].filter((q) => q.method);
+  }
+
+  function swipeCardHtml(v) {
+    if (needsPrice(v) || !(v.balance > 0)) return cardHtml(v, 'balance'); // nothing to pay in full yet
+    const icon = { bit: METHOD_ICONS.bit, paybox: METHOD_ICONS.paybox, bank: METHOD_ICONS.bank };
+    return '<div class="swipe-wrap" data-sw="' + esc(v.id) + '"><div class="swipe-acts">' +
+      quickMethods().map((q) => '<button type="button" class="swipe-act ' + q.kind + '" data-m="' + esc(q.method) + '" aria-label="Paid ' +
+        esc(money(v.balance)) + ' with ' + esc(q.method) + '">' + icon[q.kind] + '<span>' + esc(q.method) + '</span></button>').join('') +
+      '</div>' + cardHtml(v, 'balance') + '</div>';
+  }
+
+  function bindSwipePay() {
+    swipeOpenId = null;
+    $view.querySelectorAll('.swipe-wrap').forEach((wrap) => {
+      const card = wrap.querySelector('.card');
+      const id = wrap.dataset.sw;
+      let sx = null, sy = 0, pid = null, decided = false, dragging = false, base = 0, dx = 0, moved = false;
+      const place = (x, animate) => { card.style.transition = animate ? '' : 'none'; card.style.transform = x ? 'translateX(' + x + 'px)' : ''; };
+      // the swipe starts only on the card itself; anywhere else the page behaves as before
+      card.addEventListener('pointerdown', (e) => {
+        if (e.pointerType === 'mouse' && e.button !== 0) return;
+        sx = e.clientX; sy = e.clientY; pid = e.pointerId; decided = false; dragging = false; moved = false;
+        base = swipeOpenId === id ? -SWIPE_W : 0;
+      });
+      card.addEventListener('pointermove', (e) => {
+        if (sx === null || e.pointerId !== pid) return;
+        dx = e.clientX - sx; const dy = e.clientY - sy;
+        if (!decided) {
+          if (Math.abs(dx) < 8 && Math.abs(dy) < 8) return;
+          decided = true;
+          dragging = Math.abs(dx) > Math.abs(dy) * 1.2; // mostly sideways = swipe; up/down = normal scrolling
+          if (!dragging) { sx = null; return; }
+          if (swipeOpenId && swipeOpenId !== id) closeSwipe();
+          try { card.setPointerCapture(pid); } catch (err) { /* ignore */ }
+        }
+        moved = true;
+        place(Math.max(-SWIPE_W - 30, Math.min(0, base + dx)), false);
+      });
+      const end = (e) => {
+        if (sx === null || e.pointerId !== pid) return;
+        sx = null;
+        if (!dragging) return;
+        const open = base + dx < -SWIPE_W / 2;
+        swipeOpenId = open ? id : null;
+        place(open ? -SWIPE_W : 0, true);
+      };
+      card.addEventListener('pointerup', end);
+      card.addEventListener('pointercancel', end);
+      // a swipe is not a tap; tapping an open card closes it instead of opening the visit
+      card.addEventListener('click', (e) => {
+        if (moved) { e.stopImmediatePropagation(); e.preventDefault(); moved = false; return; } // the click that ends a swipe
+        if (swipeOpenId === id) { e.stopImmediatePropagation(); e.preventDefault(); closeSwipe(); }
+      }, true);
+      wrap.querySelectorAll('.swipe-act').forEach((b) => { b.onclick = () => quickPayInFull(id, b.dataset.m); });
+    });
+  }
+
+  function closeSwipe() {
+    const w = swipeOpenId && $view.querySelector('.swipe-wrap[data-sw="' + CSS.escape(swipeOpenId) + '"] .card');
+    if (w) { w.style.transition = ''; w.style.transform = ''; }
+    swipeOpenId = null;
+  }
+  // a tap anywhere else closes an open card
+  document.addEventListener('pointerdown', (e) => { if (swipeOpenId && !e.target.closest('.swipe-wrap[data-sw="' + CSS.escape(swipeOpenId) + '"]')) closeSwipe(); }, true);
+
+  function quickPayInFull(id, method) {
+    const v = data.unpaid && data.unpaid.visits.find((x) => x.id === id);
+    if (!v || !(v.balance > 0)) return;
+    const amount = v.balance;
+    const pay = { id: tempId('tmpP-'), method, amount, date: localToday() };
+    v.payments.push(pay);
+    finishVisit(v); rememberMethod(v.name, method); upsertLocal(v);
+    const visitKey = v.id;
+    enqueue({
+      action: 'savePayment', visitKey, label: 'Saving payment ' + money(amount),
+      payload: () => ({ payment: { id: null, visitId: realId(visitKey), method, amount, date: pay.date } }),
+      onOk: (sv, morePending) => { idMap[pay.id] = sv.savedPaymentId; pay.id = sv.savedPaymentId; if (!morePending) applyToOpenForm(sv, visitKey); }
+    });
+    renderUnpaid();
+    showUndo(money(amount) + ' ' + method + ' saved', () => {
+      // take the payment back out: on the phone now, and in the sheet right after the save goes through
+      v.payments = v.payments.filter((p) => p !== pay);
+      finishVisit(v); upsertLocal(v);
+      if (state.route === 'unpaid') renderUnpaid();
+      enqueue({
+        action: 'deletePayment', visitKey, label: 'Undoing payment ' + money(amount),
+        payload: () => ({ paymentId: realId(pay.id) }),
+        onOk: (sv, morePending) => { if (!morePending) applyToOpenForm(sv, visitKey); }
+      });
+    });
+  }
+
+  // "₪250 Limor's Bit saved · Undo" bar, gone after 5 seconds
+  const $undo = document.createElement('div');
+  $undo.className = 'undo-bar';
+  $undo.setAttribute('role', 'status');
+  $undo.innerHTML = '<span></span><button type="button">Undo</button>';
+  document.body.appendChild($undo);
+  let undoTimer = null;
+  function showUndo(text, onUndo) {
+    $undo.querySelector('span').textContent = text;
+    $undo.classList.add('show');
+    $undo.querySelector('button').onclick = () => { clearTimeout(undoTimer); $undo.classList.remove('show'); onUndo(); };
+    clearTimeout(undoTimer);
+    undoTimer = setTimeout(() => $undo.classList.remove('show'), 5000);
+  }
+
+  // ───────────── each client's usual payment method ─────────────
+  // The sheet decides: every sync brings { client name: method of their latest payment } from the
+  // Payments sheet, so both phones agree. A payment saved here updates the list straight away,
+  // so the next visit already knows it before the next sync.
+  const methodKey = (name) => String(name || '').trim().replace(/\s+/g, ' ').toLowerCase(); // same as clientKey_ in API.gs
+  function rememberMethod(name, method) {
+    if (!methodKey(name) || !method || !data.ref) return;
+    data.ref.lastMethods = data.ref.lastMethods || {};
+    data.ref.lastMethods[methodKey(name)] = method;
+    persist();
+  }
+  function usualMethod(visit) {
+    const ms = (data.ref && data.ref.methods) || [];
+    // this visit's own last payment first, then what the client paid with last time
+    const own = visit.payments && visit.payments.length ? visit.payments[visit.payments.length - 1].method : null;
+    const last = ((data.ref && data.ref.lastMethods) || {})[methodKey(visit.name)];
+    const m = own || last;
+    return m && ms.includes(m) ? m : null;
   }
 
   // Prices tab: a sliding Services | Products switch at the top
@@ -1122,7 +1264,8 @@
     $sheetBody.onscroll = markMore;
 
     // ── "Add payment" first (opened from Unpaid) ──
-    let qpMethod = null;
+    const usual = usualMethod(visit); // the method this client usually pays with, picked in advance
+    let qpMethod = usual;
     let qpTip = null;          // null = not touched (use the visit's own tip)
     let qpTipOpen = false;
     let qpAmountTyped = null;  // an amount typed by hand wins over the automatic "what's left"
@@ -1156,7 +1299,7 @@
         '<div class="qp-sum"><span class="qp-services">' + esc(n.services.join(', ') || 'No services yet') + ' · ' + money(n.cost) + '</span>' +
         '<span class="pill ' + statusClass(visit.status) + '">' + visit.status + '</span></div>' +
         '<div class="pay-sum"><span>Paid <b>' + money(visit.totalPaid) + '</b></span><span>Left <b id="qpLeft" class="' + (n.left > 0 ? 'partial' : 'paid') + '">' + money(n.left) + '</b></span></div>' +
-        '<div class="field"><span class="flabel">Method</span>' + methodTiles('qpMethods', qpMethod) + '</div>' +
+        '<div class="field"><span class="flabel">Method' + (usual ? '<span class="usual-tag">Usually pays with ' + esc(usual) + '</span>' : '') + '</span>' + methodTiles('qpMethods', qpMethod) + '</div>' +
         '<div class="field row"><div><label for="qpAmount">Amount (₪)</label><input type="number" inputmode="decimal" id="qpAmount" value="' + (qpAmountTyped !== null ? qpAmountTyped : (left || '')) + '"></div>' +
         '<div><label for="qpDate">Date</label><input type="date" id="qpDate" value="' + esc(localToday()) + '"></div></div>' +
         // tip: a dashed "+ Add tip" until tapped, then an amount field
@@ -1223,6 +1366,7 @@
       const target = committed ? commitVisit() : visit;
       const pay = { id: tempId('tmpP-'), method: qpMethod, amount, date };
       target.payments.push(pay);
+      rememberMethod(target.name, qpMethod);
       finishVisit(target); upsertLocal(target);
       const visitKey = target.id;
       enqueue({
@@ -1240,7 +1384,7 @@
         return;
       }
       toast('Payment saved');
-      qpMethod = null;
+      qpMethod = usual;
       if (committed) showSaved(target); else drawQuickPay();
     };
 
@@ -1355,7 +1499,7 @@
     }
 
     function paymentSheet(p, suggested) {
-      let method = p ? p.method : null;
+      let method = p ? p.method : usualMethod(visit);
       openSheet(
         '<h2>' + (p ? 'Edit payment' : 'Add payment') + '</h2>' +
         (isNew || dirty() ? '<p>The visit is saved together with the payment.</p>' : '') +
@@ -1381,6 +1525,7 @@
             const pay = p ? target.payments.find((x) => x.id === p.id) : { id: tempId('tmpP-') };
             Object.assign(pay, { method, amount, date });
             if (!p) target.payments.push(pay);
+            if (!p) rememberMethod(target.name, method);
             finishVisit(target); upsertLocal(target);
             const visitKey = target.id;
             enqueue({
@@ -1644,7 +1789,7 @@
       if (store.get(KEY_STORAGE) && !data) {
         // signed in but no data on this phone yet
         $view.innerHTML = skeleton(4);
-        api('sync').then((d) => { data = { ref: d.ref, today: d.today, unpaid: d.unpaid, syncedAt: Date.now() }; persist(); route(); })
+        api('sync').then((d) => { data = { ref: d.ref, today: d.today, unpaid: d.unpaid, change: d.change, syncedAt: Date.now() }; persist(); route(); })
           .catch((e) => { $view.innerHTML = '<div class="empty">' + esc(e.message) + '<br><br><button class="btn small" onclick="location.reload()">Try again</button></div>'; });
         return;
       }
@@ -1710,4 +1855,19 @@
   setInterval(() => {
     if (document.visibilityState === 'visible' && data && store.get(KEY_STORAGE) && !queueRunning) sync();
   }, AUTO_SYNC_MS);
+
+  // ── near real time: a tiny check every 10 s while the app is on screen ──
+  // Apps Script adds 1 to a counter on every save (from either phone). When the number here
+  // is behind, something changed → run the normal sync, which redraws the list (never an open form).
+  let checking = false;
+  async function checkForChanges() {
+    if (checking || syncing || queueRunning || stockWaiting() || document.visibilityState !== 'visible' || !data || !store.get(KEY_STORAGE)) return;
+    checking = true;
+    try {
+      const r = await api('changes');
+      if (r && typeof r.change === 'number' && r.change !== data.change) sync();
+    } catch (e) { /* stays quiet; the next check or the 2-minute sync will catch up */ }
+    finally { checking = false; }
+  }
+  setInterval(checkForChanges, CHANGE_CHECK_MS);
 })();
