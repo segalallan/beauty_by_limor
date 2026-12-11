@@ -648,6 +648,7 @@
   let pricesSeg = store.get('bbl.pricesSeg') === 'products' ? 'products' : 'services';
   const stockPending = {};   // product name → taps not sent yet (sent together after a short pause)
   let prodQuery = '';
+  let prodSearchOpen = false; // the search field is folded into a magnifier until tapped
   let prodSort = store.get('bbl.prodSort') || { key: 'name', dir: 1 };
   let stockTimer = null;
 
@@ -671,16 +672,8 @@
       // products page: search + sort, then the list (drawn by drawProducts below)
       '<div class="seg-page" data-page="products">' +
       (products.length
-        ? '<div class="prod-tools">' +
-          '<div class="prod-search"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>' +
-          '<input type="search" id="prodSearch" placeholder="Search name or code" autocomplete="off" value="' + esc(prodQuery) + '">' +
-          '<button type="button" id="prodClear" aria-label="Clear search"' + (prodQuery ? '' : ' hidden') + '>✕</button></div>' +
-          '<div class="prod-sort"><span>Sort</span>' +
-          [['name', 'Name'], ['price', 'Price'], ['quantity', 'Quantity']].map(([k, l]) =>
-            '<button type="button" class="sort-btn' + (prodSort.key === k ? ' on' : '') + '" data-sort="' + k + '">' + l +
-            '<i>' + (prodSort.key === k ? (prodSort.dir > 0 ? '↑' : '↓') : '') + '</i></button>').join('') +
-          '</div></div>' +
-          '<div class="group prod-list" id="prodList"></div>' +
+        ? '<div class="prod-tools" id="prodTools"></div>' +
+          '<div class="prod-cards" id="prodList"></div>' +
           '<p class="hint">Tap a product to see and edit it. Codes can only be changed in the sheet.</p>'
         : '<div class="empty">No products in the sheet yet.</div>') +
       '</div>' +
@@ -715,26 +708,71 @@
     document.getElementById('addPrice').onclick = () => editPrice(null);
 
     if (!products.length) return;
-    const $list = document.getElementById('prodList'), $q = document.getElementById('prodSearch'), $clear = document.getElementById('prodClear');
+    const $list = document.getElementById('prodList'), $tools = document.getElementById('prodTools');
     const fitPages = () => { if (pricesSeg === 'products') pages.style.height = track.querySelector('[data-page="products"]').offsetHeight + 'px'; };
+    const SVG = (d, w) => '<svg viewBox="0 0 24 24" width="' + (w || 18) + '" height="' + (w || 18) + '" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + d + '</svg>';
+    const MAG = '<circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/>';
+    const SORT_KEYS = [['name', 'Name'], ['price', 'Price'], ['quantity', 'Quantity']];
+    if (prodQuery) prodSearchOpen = true; // a search still typed in stays open
+
+    // the row above the list: a magnifier + the sort pill, or (after tapping the magnifier) the search field
+    function drawTools() {
+      if (prodSearchOpen) {
+        $tools.innerHTML =
+          '<div class="prod-search">' + SVG(MAG) +
+          '<input type="search" id="prodSearch" dir="auto" placeholder="Search name or code" autocomplete="off" value="' + esc(prodQuery) + '">' +
+          '<button type="button" id="prodClose" aria-label="Close search">' + SVG('<path d="M6 6l12 12M18 6L6 18"/>', 15) + '</button></div>';
+        const $q = document.getElementById('prodSearch');
+        $q.oninput = () => { prodQuery = $q.value; drawList(); };
+        document.getElementById('prodClose').onclick = () => { prodQuery = ''; prodSearchOpen = false; drawTools(); drawList(); };
+      } else {
+        const asc = prodSort.dir > 0;
+        const label = (SORT_KEYS.find(([k]) => k === prodSort.key) || SORT_KEYS[0])[1];
+        $tools.innerHTML =
+          '<div class="prod-bar">' +
+          '<button type="button" class="prod-mag" id="prodOpen" aria-label="Search products">' + SVG(MAG, 20) + '</button>' +
+          '<div class="prod-sort">' +
+          '<button type="button" class="sort-dir" id="sortDir" aria-label="' + (asc ? 'Ascending, tap for descending' : 'Descending, tap for ascending') + '">' +
+          SVG(asc ? '<path d="M12 19V5M6 11l6-6 6 6"/>' : '<path d="M12 5v14M6 13l6 6 6-6"/>', 20) + '</button>' +
+          '<label class="sort-key"><span class="sort-lbl">Sort by:</span><b>' + label + '</b>' + SVG('<path d="M6 9l6 6 6-6"/>', 14) +
+          '<select id="sortKey" aria-label="Sort by">' +
+          SORT_KEYS.map(([k, l]) => '<option value="' + k + '"' + (prodSort.key === k ? ' selected' : '') + '>' + l + '</option>').join('') +
+          '</select></label></div></div>';
+        document.getElementById('prodOpen').onclick = () => {
+          prodSearchOpen = true; drawTools();
+          const $q = document.getElementById('prodSearch'); if ($q) $q.focus();
+        };
+        // the arrow flips the order and turns to show it
+        document.getElementById('sortDir').onclick = () => {
+          prodSort = { key: prodSort.key, dir: -prodSort.dir };
+          store.set('bbl.prodSort', prodSort); drawTools(); drawList();
+        };
+        // a new column starts the usual way: names A→Z, prices and quantities highest first
+        document.getElementById('sortKey').onchange = (e) => {
+          const k = e.target.value;
+          prodSort = { key: k, dir: k === 'name' ? 1 : -1 };
+          store.set('bbl.prodSort', prodSort); drawTools(); drawList();
+        };
+      }
+      fitPages();
+    }
+
     function drawList() {
       const q = prodQuery.trim().toLowerCase();
       const list = products.filter((p) => !q ||
         p.name.toLowerCase().includes(q) || (p.english || '').toLowerCase().includes(q) || String(p.code || '').toLowerCase().includes(q));
       const k = prodSort.key, d = prodSort.dir;
       list.sort((x, y) => (k === 'name' ? x.name.localeCompare(y.name, 'he') : (x[k] || 0) - (y[k] || 0) || x.name.localeCompare(y.name, 'he')) * d);
-      $list.innerHTML =
-        '<div class="prod-row prod-headrow"><span>Code</span><span>Product</span><span class="prod-ph">Price</span><span class="prod-qh">Quantity</span></div>' +
-        (list.length ? list.map((p) =>
-          '<div class="prod-row" role="button" tabindex="0" data-name="' + esc(p.name) + '">' +
-          '<span class="prod-code">' + (p.code && p.code !== '0' ? esc(p.code) : '—') + '</span>' +
-          '<span class="prod-name"><bdi>' + esc(p.name) + '</bdi>' + (p.english ? '<small>' + esc(p.english) + '</small>' : '') + '</span>' +
-          '<span class="prod-price">' + money(p.price) + '</span>' +
-          '<span class="stepper">' +
-          '<button type="button" class="step" data-d="-1" aria-label="One less">−</button>' +
-          '<b class="prod-qty' + (p.quantity <= 0 ? ' out' : '') + '">' + p.quantity + '</b>' +
-          '<button type="button" class="step" data-d="1" aria-label="One more">+</button></span></div>'
-        ).join('') : '<div class="prod-none">No product matches “' + esc(prodQuery.trim()) + '”</div>');
+      // each card, left to right: + over −, quantity, price, Hebrew name with the English name under it
+      $list.innerHTML = list.length ? list.map((p) =>
+        '<div class="prod-row" role="button" tabindex="0" data-name="' + esc(p.name) + '">' +
+        '<span class="stepper">' +
+        '<button type="button" class="step" data-d="1" aria-label="One more">' + SVG('<path d="M12 5v14M5 12h14"/>', 14) + '</button>' +
+        '<button type="button" class="step' + (p.quantity <= 0 ? ' off' : '') + '" data-d="-1" aria-label="One less">' + SVG('<path d="M5 12h14"/>', 14) + '</button></span>' +
+        '<b class="prod-qty' + (p.quantity <= 0 ? ' out' : '') + '">' + p.quantity + '</b>' +
+        '<span class="prod-sep"></span><span class="prod-price">' + money(p.price) + '</span><span class="prod-sep"></span>' +
+        '<span class="prod-name"><bdi dir="rtl">' + esc(p.name) + '</bdi>' + (p.english ? '<small dir="ltr">' + esc(p.english) + '</small>' : '') + '</span></div>'
+      ).join('') : '<div class="prod-none">No product matches “' + esc(prodQuery.trim()) + '”</div>';
       $list.querySelectorAll('.prod-row[data-name]').forEach((row) => {
         const p = products.find((x) => x.name === row.dataset.name);
         row.onclick = (e) => { if (!e.target.closest('.stepper')) editProduct(p); };
@@ -743,21 +781,7 @@
       });
       fitPages();
     }
-    $q.oninput = () => { prodQuery = $q.value; $clear.hidden = !prodQuery; drawList(); };
-    $clear.onclick = () => { prodQuery = ''; $q.value = ''; $clear.hidden = true; drawList(); $q.focus(); };
-    $view.querySelectorAll('.sort-btn').forEach((b) => {
-      b.onclick = () => {
-        const k = b.dataset.sort;
-        // tap again to flip the order; names start A→Z, prices and quantities start highest first
-        prodSort = prodSort.key === k ? { key: k, dir: -prodSort.dir } : { key: k, dir: k === 'name' ? 1 : -1 };
-        store.set('bbl.prodSort', prodSort);
-        $view.querySelectorAll('.sort-btn').forEach((x) => {
-          x.classList.toggle('on', x.dataset.sort === prodSort.key);
-          x.querySelector('i').textContent = x.dataset.sort === prodSort.key ? (prodSort.dir > 0 ? '↑' : '↓') : '';
-        });
-        drawList();
-      };
-    });
+    drawTools();
     drawList();
   }
 
@@ -766,6 +790,8 @@
     p.quantity += d;
     q.textContent = p.quantity; q.classList.toggle('out', p.quantity <= 0);
     q.classList.remove('bump'); void q.offsetWidth; q.classList.add('bump');
+    const minus = q.closest('.prod-row') && q.closest('.prod-row').querySelector('.step[data-d="-1"]');
+    if (minus) minus.classList.toggle('off', p.quantity <= 0);
     persist();
     stockPending[p.name] = (stockPending[p.name] || 0) + d;
     clearTimeout(stockTimer);
