@@ -292,7 +292,10 @@
     statusTimer = setTimeout(() => { $status.className = 'save-status'; }, delay);
   }
 
+  // goes up with every change made on this phone; a sync that started before a change is out of date
+  let editGen = 0;
   function enqueue(op) {
+    editGen++;
     queue.push(op);
     runQueue();
   }
@@ -346,9 +349,12 @@
     if (manual === true) { manualSync = true; setBusy(); }
     if (queueRunning || syncing) { if (!syncing && !queueRunning) scheduleSync(500); if (queueRunning) { manualSync = false; setBusy(); } return; }
     syncing = true;
+    const genAtStart = editGen;
     try {
       const d = await api('sync');
-      if (queueRunning || queue.length || stockWaiting()) return; // newer local changes on the way; try again after them
+      // Something was saved on this phone while this sync was on its way: its answer is from before
+      // that save and would wipe it off the screen. Drop it; the 10-second check fetches fresh data.
+      if (queueRunning || queue.length || stockWaiting() || editGen !== genAtStart) return;
       data = { ref: d.ref, today: d.today, unpaid: d.unpaid, change: d.change, syncedAt: Date.now() };
       persist();
       // refresh the visible list (never a form, so typed text is never lost)
