@@ -663,8 +663,8 @@
       ? '<div class="cards">' + d.visits.map((v) => cardHtml(v, 'today')).join('') + '</div>'
       : '<div class="empty">No clients today yet.<br><a class="btn small" href="#new">Add client</a></div>';
     const u = data.unpaid || {};
-    const row = (total, count, label) => '<div class="tot-row"><span class="tot">' + (total === null ? '—' : money(total)) + '</span>' +
-      '<span class="tot-n">' + (count === null ? '' : plural(count, 'client')) + '</span><span class="tot-l">' + esc(label) + '<i></i></span></div>';
+    const row = (total, count, label, href) => '<' + (href ? 'a href="' + href + '"' : 'div') + ' class="tot-row' + (href ? ' tot-link' : '') + '"><span class="tot">' + (total === null ? '—' : money(total)) + '</span>' +
+      '<span class="tot-n">' + (count === null ? '' : plural(count, 'client')) + '</span><span class="tot-l">' + esc(label) + '<i></i></span></' + (href ? 'a' : 'div') + '>';
     $view.innerHTML =
       // Today / this week / this month, all the same look; tap to fold down to just today (remembered)
       '<div class="summary sticky totals' + (totalsOpen ? ' open' : '') + '">' +
@@ -674,7 +674,7 @@
       '<span class="tot-l">Today<i><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg></i></span></button>' +
       '<div class="tot-more">' +
       row(u.week ? u.week.total : null, u.week ? u.week.count : null, 'This week') +
-      row(u.month ? u.month.total : null, u.month ? u.month.count : null, monthName(localToday())) +
+      row(u.month ? u.month.total : null, u.month ? u.month.count : null, monthName(localToday()), '#report') +
       '</div></div>' +
       list;
     const box = $view.querySelector('.totals');
@@ -854,13 +854,138 @@
   $eye.onclick = () => { const on = !document.body.classList.contains('hide-totals'); store.set('bbl.hideTotals', on); applyHideTotals(on); };
 
   // the top bar names the screen you're on (the BL mark stays as the brand)
-  const SCREENS = { today: 'Today', unpaid: 'Unpaid', prices: 'Prices' };
+  const SCREENS = { today: 'Today', unpaid: 'Unpaid', prices: 'Prices', report: 'Report' };
   function setScreenTitle(name) {
     document.getElementById('screenTitle').textContent = SCREENS[name] || 'Beauty by Limor';
     document.getElementById('screenSub').textContent = name === 'today'
       ? new Date().toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long' }) : '';
     $eye.hidden = name !== 'today'; // the totals only live on Today
     setTopbarHeight();
+  }
+
+  // ───────────── Report tab: one month at a glance (read only, fetched from Google) ─────────────
+  // Kept on the phone per month, so a month already seen opens instantly and refreshes behind it.
+  const REPORT_STORAGE = 'bbl.reports.v1';
+  const REPORT_FRESH_MS = 60 * 1000;
+  let reports = store.get(REPORT_STORAGE) || {};
+  const reportLoading = {};
+  const monthLabel = (m) => new Date(m + '-01T12:00:00').toLocaleString('en-GB', { month: 'long', year: 'numeric' });
+  const shiftMonth = (m, n) => { const d = new Date(+m.slice(0, 4), +m.slice(5, 7) - 1 + n, 1); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0'); };
+  const pct = (part, whole) => whole ? Math.round(part / whole * 100) + '%' : '';
+
+  function renderReport(param) {
+    const thisMonth = localToday().slice(0, 7);
+    const month = /^\d{4}-\d{2}$/.test(param || '') && param <= thisMonth ? param : thisMonth;
+    const cached = reports[month];
+    if (cached) drawReport(cached.data); else $view.innerHTML = reportNav(month) + skeleton(5);
+    bindReportNav(month);
+    if (!cached || Date.now() - cached.at > REPORT_FRESH_MS) loadReport(month, !cached);
+  }
+
+  function loadReport(month, showErrors) {
+    if (reportLoading[month]) return;
+    reportLoading[month] = true;
+    api('report', { month })
+      .then((r) => {
+        reports[month] = { at: Date.now(), data: r };
+        // keep the 12 most recently opened months on the phone
+        const keep = Object.keys(reports).sort((a, b) => reports[b].at - reports[a].at).slice(0, 12);
+        Object.keys(reports).forEach((k) => { if (!keep.includes(k)) delete reports[k]; });
+        store.set(REPORT_STORAGE, reports);
+        if (state.route === 'report' && currentReportMonth() === month) { drawReport(r); bindReportNav(month); }
+      })
+      .catch((e) => {
+        if (!showErrors || state.route !== 'report' || currentReportMonth() !== month) return;
+        $view.innerHTML = reportNav(month) + '<div class="empty">' + esc(e.message) + '<br><br><button class="btn small" id="repRetry">Try again</button></div>';
+        bindReportNav(month);
+        document.getElementById('repRetry').onclick = () => renderReport(month);
+      })
+      .finally(() => { delete reportLoading[month]; });
+  }
+
+  function currentReportMonth() {
+    const m = (location.hash.split('/')[1] || '').split('?')[0];
+    const thisMonth = localToday().slice(0, 7);
+    return /^\d{4}-\d{2}$/.test(m) && m <= thisMonth ? m : thisMonth;
+  }
+
+  function reportNav(month) {
+    const isCurrent = month === localToday().slice(0, 7);
+    const chev = (d) => '<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="' + d + '"/></svg>';
+    return '<div class="rep-nav">' +
+      '<button type="button" class="icon-btn" id="repPrev" aria-label="Previous month">' + chev('M15 18l-6-6 6-6') + '</button>' +
+      '<div class="rep-month">' + esc(monthLabel(month)) + (isCurrent ? '<small>so far</small>' : '') + '</div>' +
+      '<button type="button" class="icon-btn" id="repNext" aria-label="Next month"' + (isCurrent ? ' disabled' : '') + '>' + chev('M9 18l6-6-6-6') + '</button></div>';
+  }
+
+  function bindReportNav(month) {
+    const prev = document.getElementById('repPrev'), next = document.getElementById('repNext');
+    if (prev) prev.onclick = () => { location.hash = '#report/' + shiftMonth(month, -1); };
+    if (next) next.onclick = () => {
+      const n = shiftMonth(month, 1);
+      location.hash = n >= localToday().slice(0, 7) ? '#report' : '#report/' + n;
+    };
+  }
+
+  function drawReport(r) {
+    const line = (name, amount, extra, cls) =>
+      '<div class="rep-line' + (cls ? ' ' + cls : '') + '"><span class="rep-name">' + name + '</span>' +
+      (extra ? '<span class="rep-extra">' + extra + '</span>' : '') +
+      '<span class="rep-amt">' + money(amount) + '</span></div>';
+    const prevName = monthName(r.prev.month + '-01');
+    let compare = '';
+    if (r.prev.total) {
+      if (r.isCurrent) compare = prevName + ' in total: ' + money(r.prev.total);
+      else {
+        const ch = Math.round((r.total - r.prev.total) / r.prev.total * 100);
+        compare = '<span class="' + (ch >= 0 ? 'up' : 'down') + '">' + (ch >= 0 ? '▲ ' : '▼ ') + Math.abs(ch) + '%</span> vs ' + prevName + ' (' + money(r.prev.total) + ')';
+      }
+    }
+    if (!r.count) {
+      $view.innerHTML = reportNav(r.month) + '<div class="empty">No visits in ' + esc(monthLabel(r.month)) + '.</div>';
+      return;
+    }
+    const stats = [
+      plural(r.count, 'visit'),
+      money(r.average) + ' average',
+      plural(r.clients, 'client') + (r.newClients ? ' (' + r.newClients + ' new)' : ''),
+      plural(r.daysWorked, 'day') + ' worked'
+    ];
+    let html = reportNav(r.month) +
+      '<div class="summary rep-hero"><div class="label">Takings</div>' +
+      '<div class="value">' + money(r.total) + '</div>' +
+      (compare ? '<div class="rep-cmp">' + compare + '</div>' : '') +
+      '<div class="rep-stats">' + stats.map((s) => '<span>' + esc(s) + '</span>').join('') + '</div>' +
+      (r.bestDay ? '<div class="rep-best">Best day: ' + esc(shortDate(r.bestDay.date)) + ', ' + money(r.bestDay.amount) + ' from ' + plural(r.bestDay.count, 'client') + '</div>' : '') +
+      '</div>';
+
+    html += '<div class="section-title">How it was paid</div><div class="group rep-group">' +
+      r.byMethod.map((m) => line(esc(m.name) + (m.note ? '<small>' + esc(m.note) + '</small>' : ''), m.amount, pct(m.amount, r.total), m.owed ? 'owed' : '')).join('') +
+      '</div>';
+
+    html += '<div class="section-title">By service</div><div class="group rep-group">' +
+      r.byService.map((s) => line(esc(s.name), s.amount, '×' + s.count)).join('') +
+      (r.products.count ? line('Products', r.products.total, '×' + r.products.count) : '') +
+      (r.discount ? line('Discounts', -r.discount, '', 'minus') : '') +
+      (Math.abs(r.adjustment) >= 1 ? line('Price changes<small>Charged at older prices than today\'s</small>', r.adjustment, '', 'minus') : '') +
+      '</div>';
+
+    if (r.products.count) {
+      html += '<div class="section-title">Products</div><div class="group rep-group">' +
+        r.products.list.map((p) => line(esc(p.name) + (p.english ? '<small>' + esc(p.english) + '</small>' : ''), p.amount,
+          '×' + p.count + '<small>' + money(p.profit) + ' profit</small>')).join('') +
+        line('<b>Profit on products</b>', r.products.profit, pct(r.products.profit, r.products.total) + ' of sales', 'total') +
+        '</div>';
+    }
+
+    if (r.topClients.length) {
+      html += '<div class="section-title">Top clients</div><div class="group rep-group">' +
+        r.topClients.map((c) => line(esc(c.name) + (c.isNew ? ' <span class="rep-new">New</span>' : ''), c.amount, plural(c.count, 'visit'))).join('') +
+        '</div>';
+    }
+
+    html += '<p class="hint">Each visit counts in the month of its date. "How it was paid" includes payments made later for this month\'s visits. Services and products are split using today\'s prices.</p>';
+    $view.innerHTML = html;
   }
 
   // Prices tab: a sliding Services | Products switch at the top
@@ -1882,7 +2007,7 @@
     const from = new URLSearchParams(query || '').get('from');
     const parts = path.split('/');
     const name = parts[0];
-    if (!['today', 'unpaid', 'prices', 'visit', 'new'].includes(name)) { location.hash = '#today'; return; }
+    if (!['today', 'unpaid', 'prices', 'report', 'visit', 'new'].includes(name)) { location.hash = '#today'; return; }
     const isSheet = name === 'visit' || name === 'new';
     const under = isSheet ? (name === 'new' ? 'today' : (from === 'unpaid' ? 'unpaid' : 'today')) : name;
     state.route = name;
@@ -1898,6 +2023,7 @@
       state.underlay = name;
       if (name === 'today') renderToday();
       else if (name === 'unpaid') renderUnpaid();
+      else if (name === 'report') renderReport(parts[1]);
       else renderPrices();
     } else {
       // the list stays where it is; only draw it if it isn't the one on screen

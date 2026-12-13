@@ -778,3 +778,29 @@ body.hide-totals .tot::after { content: '₪ ••••'; position: absolute; 
 .swipe-act.bank { background: #fce3e6; color: #b5051a; }
 .usual-tag { color: #00707a; background: #ddf3f4; }
 .icon-btn[hidden] { display: none; } /* the eye only shows on Today (and the bell until notifications are set up) */
+
+/* ═════════ Report tab ═════════ */
+.tot-link { color: inherit; text-decoration: none; }
+.tot-link .tot-l i::before { content: '›'; font-size: 20px; line-height: 1; }
+.rep-nav { display: flex; align-items: center; justify-content: space-between; margin: -4px 0 10px; }
+.rep-nav .icon-btn:disabled { opacity: .25; }
+.rep-month { text-align: center; font-weight: 700; font-size: 18px; }
+.rep-month small { display: block; font-size: 12px; font-weight: 500; color: var(--muted); }
+.rep-hero .value { font-size: 32px; font-weight: 800; letter-spacing: -.4px; font-variant-numeric: tabular-nums; }
+.rep-cmp { font-size: 13px; color: var(--muted); margin-top: 2px; }
+.rep-cmp .up { color: var(--green); font-weight: 700; }
+.rep-cmp .down { color: var(--red); font-weight: 700; }
+.rep-stats { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 12px; }
+.rep-stats span { font-size: 13px; font-weight: 600; padding: 5px 10px; border-radius: 99px; background: var(--accent-soft); }
+.rep-best { font-size: 13px; color: var(--muted); margin-top: 10px; }
+.rep-group { padding: 2px 14px; }
+.rep-line { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: baseline; column-gap: 12px; padding: 11px 0; border-bottom: 1px solid var(--line); }
+.rep-line:last-child { border-bottom: 0; }
+.rep-name { font-weight: 600; min-width: 0; overflow-wrap: anywhere; }
+.rep-name small, .rep-extra small { display: block; font-size: 12px; font-weight: 500; color: var(--muted); }
+.rep-extra { font-size: 13px; color: var(--muted); text-align: end; white-space: nowrap; }
+.rep-amt { font-weight: 700; text-align: end; font-variant-numeric: tabular-nums; white-space: nowrap; min-width: 64px; }
+.rep-line.owed .rep-name, .rep-line.owed .rep-amt { color: var(--orange); }
+.rep-line.minus .rep-amt { color: var(--muted); }
+.rep-line.total .rep-amt { color: var(--green); }
+.rep-new { display: inline-block; font-size: 11px; font-weight: 700; padding: 1px 7px; border-radius: 99px; background: var(--green-soft); color: var(--green); vertical-align: 1px; }
