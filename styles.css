@@ -804,3 +804,14 @@ body.hide-totals .tot::after { content: '₪ ••••'; position: absolute; 
 .rep-line.minus .rep-amt { color: var(--muted); }
 .rep-line.total .rep-amt { color: var(--green); }
 .rep-new { display: inline-block; font-size: 11px; font-weight: 700; padding: 1px 7px; border-radius: 99px; background: var(--green-soft); color: var(--green); vertical-align: 1px; }
+
+/* ── receipts: yellow ✓ = paid, receipt not made yet; green ✓ = receipt made ── */
+.avatar.paid.pending { background: #fbf0c4; color: #9a7300; }
+.card-amount small.paid.pending { color: #9a7300; }
+.rcpt-title { display: flex; align-items: center; gap: 8px; margin-top: 26px; }
+.rcpt-title span { font-size: 12px; font-weight: 700; letter-spacing: 0; padding: 1px 8px; border-radius: 99px; background: #fbf0c4; color: #9a7300; }
+.rcpt-item { display: flex; flex-direction: column; gap: 6px; }
+.rcpt-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 0 4px 6px; }
+.rcpt-note { flex: 1; min-width: 0; font-size: 13px; line-height: 1.3; color: var(--red); overflow-wrap: anywhere; }
+.rcpt-note.muted { color: var(--muted); }
+.rcpt-btn { flex: none; }

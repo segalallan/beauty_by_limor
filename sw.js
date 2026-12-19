@@ -1,7 +1,9 @@
-// Service worker: keeps the app's own files available offline.
-// Network first (so updates show up right away), cache as a fallback.
+// Service worker: keeps the app's own files on the phone so the app opens instantly.
+// Phone copy first (no waiting for the internet); each file is re-checked with GitHub in the
+// background and the copy updated, so a new upload shows up the next time the app is opened
+// (the app reloads itself into it as soon as nothing is open or being saved).
 // Data from Google (the API) is never cached here.
-const CACHE = 'beauty-shell-v37';
+const CACHE = 'beauty-shell-v39';
 const SHELL = [
   './', './index.html', './styles.css', './app.js', './config.js', './manifest.webmanifest',
   './icons/icon-192.png', './icons/icon-512.png', './icons/apple-touch-icon.png', './icons/logo-mark.svg', './icons/logo-full.svg',
@@ -24,15 +26,19 @@ self.addEventListener('activate', (e) => {
 self.addEventListener('fetch', (e) => {
   const req = e.request;
   if (req.method !== 'GET' || new URL(req.url).origin !== self.location.origin) return;
+  // pages (the app's address) are looked up as index.html, whatever ?query they carry
+  const key = req.mode === 'navigate' ? './index.html' : req;
+  const fresh = fetch(req, { cache: 'no-cache' })
+    .then((res) => {
+      if (res && res.ok) { const copy = res.clone(); caches.open(CACHE).then((c) => c.put(key, copy)); }
+      return res;
+    });
   e.respondWith(
-    // cache: 'no-cache' = always ask GitHub if the file changed (unchanged files aren't downloaded again),
-    // so a new upload shows up the next time the app is opened
-    fetch(req, { cache: 'no-cache' })
-      .then((res) => {
-        const copy = res.clone();
-        caches.open(CACHE).then((c) => c.put(req, copy));
-        return res;
+    caches.open(CACHE)
+      .then((c) => c.match(key, { ignoreSearch: req.mode === 'navigate' }))
+      .then((hit) => {
+        if (hit) { e.waitUntil(fresh.catch(() => {})); return hit; } // instant; refresh the copy in the background
+        return fresh.catch(() => caches.match('./index.html'));
       })
-      .catch(() => caches.match(req).then((r) => r || caches.match('./index.html')))
   );
 });

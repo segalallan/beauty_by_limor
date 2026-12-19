@@ -16,6 +16,7 @@
   const AUTO_SYNC_MS = 2 * 60 * 1000; // ...and every 2 minutes while the app is open (catches edits typed straight into the sheet)
   const CHANGE_CHECK_MS = 10 * 1000; // every 10 s: "did the other phone save anything?" — a full sync only if it did
   const UNPAID_FROM_ROW = 1856; // keep in sync with Code.gs
+  const RECEIPTS_FROM_ROW = 1770; // the receipts script's START_ROW
 
   const $view = document.getElementById('view');
   const $modalRoot = document.getElementById('modalRoot');
@@ -65,6 +66,7 @@
       if (json.error === 'UNAUTHORIZED') { logout(); throw new Error('Access key not accepted'); }
       throw new Error(json.error || 'Something went wrong');
     }
+    api.lastChange = typeof json.change === 'number' ? json.change : null; // set by saves
     return json.data;
   }
 
@@ -142,6 +144,7 @@
   // ───────────── local lists ─────────────
   function findLocal(id) {
     const all = (data.today ? data.today.visits : []).concat(data.unpaid ? data.unpaid.visits : []);
+    if (data.unpaid && data.unpaid.noReceipt) all.push(...data.unpaid.noReceipt);
     return all.find((v) => v.id === id) || null;
   }
 
@@ -242,6 +245,14 @@
     }
     refreshUnderlay();
     if (data.unpaid) {
+      // "Paid · waiting for receipt" on the Unpaid tab
+      data.unpaid.noReceipt = strip(data.unpaid.noReceipt || []);
+      if (needsReceipt(v) && (!v.rowNumber || v.rowNumber >= RECEIPTS_FROM_ROW)) {
+        const old = prev && prev.receiptNote && !v.receiptNote ? prev.receiptNote : null;
+        if (old) v.receiptNote = old; // keep the last Finbot error until the next sync
+        data.unpaid.noReceipt.push(v);
+      }
+      data.unpaid.noReceipt.sort((a, b) => a.date < b.date ? -1 : a.date > b.date ? 1 : (a.rowNumber || 1e9) - (b.rowNumber || 1e9));
       data.unpaid.visits = strip(data.unpaid.visits);
       if (v.name && isUnpaid(v) && (!v.rowNumber || v.rowNumber >= UNPAID_FROM_ROW)) data.unpaid.visits.push(v);
       data.unpaid.visits.sort((a, b) => a.date < b.date ? -1 : a.date > b.date ? 1 : (a.rowNumber || 1e9) - (b.rowNumber || 1e9));
@@ -256,6 +267,7 @@
       data.today.summary = { total: data.today.visits.reduce((s, x) => s + x.cost, 0), count: data.today.visits.length };
     }
     if (data.unpaid) data.unpaid.visits = data.unpaid.visits.filter((x) => x.id !== id);
+    if (data.unpaid && data.unpaid.noReceipt) data.unpaid.noReceipt = data.unpaid.noReceipt.filter((x) => x.id !== id);
     persist();
     refreshUnderlay();
   }
@@ -305,10 +317,56 @@
 
   // goes up with every change made on this phone; a sync that started before a change is out of date
   let editGen = 0;
+  // Saves made by one tap (e.g. "new client" + "payment") share a group and go to Google in ONE request.
+  let tapGroup = 0, groupOpen = false;
   function enqueue(op) {
     editGen++;
+    if (!groupOpen) { groupOpen = true; tapGroup++; }
+    op.group = tapGroup;
     queue.push(op);
-    runQueue();
+    // start once this tap has queued all its saves
+    Promise.resolve().then(() => { groupOpen = false; runQueue(); });
+  }
+
+  // our own save moved the change counter by exactly one: nothing new from the other phone, no full sync needed
+  function noteOwnChange() {
+    const c = api.lastChange;
+    if (typeof c === 'number' && data && typeof data.change === 'number' && c === data.change + 1) { data.change = c; persist(); }
+  }
+
+  // The first op in the queue plus the ops queued by the same tap right after it (at most 10)
+  function nextGroup() {
+    const g = [queue[0]];
+    while (g.length < queue.length && g.length < 10 && queue[g.length].group === queue[0].group) g.push(queue[g.length]);
+    return g;
+  }
+
+  // sends several saves as one "batch" request; a new client's temporary id is swapped for the real one by Google
+  let batchUnsupported = false; // the Google script hasn't been updated yet: send one by one
+  async function sendGroup(ops) {
+    if (!batchUnsupported) {
+      const body = ops.map((op) => {
+        const x = Object.assign({ action: op.action }, op.payload());
+        if (op.action === 'saveVisit' && op.visitKey && String(op.visitKey).indexOf('tmp-') === 0 && !idMap[op.visitKey]) x.tempKey = op.visitKey;
+        return x;
+      });
+      try {
+        return await api('batch', { ops: body }); // { results: [...], error? }
+      } catch (e) {
+        if (!/Unknown action: batch/.test(e.message)) throw e;
+        batchUnsupported = true;
+      }
+    }
+    // one by one (old script): each payload is built after the save before it, so new ids are known
+    const results = [];
+    for (const op of ops) {
+      try {
+        const result = await api(op.action, op.payload());
+        results.push(result);
+        if (op.action === 'saveVisit' && result && result.id && String(op.visitKey).indexOf('tmp-') === 0) idMap[op.visitKey] = result.id;
+      } catch (e) { return { results, error: e.message }; }
+    }
+    return { results };
   }
 
   async function runQueue() {
@@ -316,20 +374,36 @@
     queueRunning = true; setBusy();
     opsDone = 0;
     while (queue.length) {
-      const op = queue[0];
+      const ops = queue.length > 1 ? nextGroup() : [queue[0]];
+      const op = ops[0];
       const total = opsDone + queue.length;
-      const counter = total > 1 ? ' <small>(' + (opsDone + 1) + ' of ' + total + ')</small>' : '';
-      const label = esc(op.label || 'Saving');
+      const counter = total > 1 ? ' <small>(' + (opsDone + 1) + (ops.length > 1 ? '–' + (opsDone + ops.length) : '') + ' of ' + total + ')</small>' : '';
+      const label = esc(ops.length > 1 ? ops.map((o, i) => (o.label || 'Saving').replace(i ? /^Saving / : /^$/, '')).join(' + ') : (op.label || 'Saving'));
       // stage 1: request leaves the phone; stage 2: Google is writing to the sheet
       showStage('<b>' + label + '</b>' + counter + ' · Sending…', 15);
       clearTimeout(stageTimer);
       stageTimer = setTimeout(() => showStage('<b>' + label + '</b>' + counter + ' · Updating sheet…', 70), 600);
       try {
-        const result = await api(op.action, op.payload());
-        clearTimeout(stageTimer);
-        queue.shift();
-        opsDone++;
-        if (op.onOk) op.onOk(result, queue.some((q) => q.visitKey && q.visitKey === op.visitKey));
+        if (ops.length === 1) {
+          const result = await api(op.action, op.payload());
+          clearTimeout(stageTimer);
+          queue.shift();
+          opsDone++;
+          noteOwnChange();
+          if (op.onOk) op.onOk(result, queue.some((q) => q.visitKey && q.visitKey === op.visitKey));
+        } else {
+          const r = await sendGroup(ops);
+          clearTimeout(stageTimer);
+          const results = (r && r.results) || [];
+          // confirm each save that went through, in order (same as if they had been sent one by one)
+          results.forEach((result) => {
+            const done = queue.shift();
+            opsDone++;
+            if (done.onOk) done.onOk(result, queue.some((q) => q.visitKey && q.visitKey === done.visitKey));
+          });
+          if (r && r.error) throw new Error(r.error);
+          noteOwnChange();
+        }
         // stage 3: confirmed by Google
         showStage('<b>' + label + '</b>' + counter + ' · Saved ✓', 100, 'done');
       } catch (e) {
@@ -485,8 +559,9 @@
       state = 'owes';
       right = '<div class="card-amount owes">No price<small>add the amount</small></div>';
     } else if (paid) {
-      state = 'paid';
-      right = '<div class="card-amount">' + money(v.cost) + '<small class="paid">Paid</small></div>';
+      // green ✓ = paid and the receipt exists; yellow ✓ = paid, receipt not made yet
+      state = v.receipt ? 'paid' : 'paid pending';
+      right = '<div class="card-amount">' + money(v.cost) + '<small class="paid' + (v.receipt ? '' : ' pending') + '">' + (v.receipt ? 'Paid' : 'Paid · no receipt') + '</small></div>';
     } else {
       state = 'owes';
       right = '<div class="card-amount owes">' + money(left) + '<small>' + (v.totalPaid > 0 ? 'of ' + money(v.cost) + ' left' : 'owes all') + '</small></div>';
@@ -494,7 +569,7 @@
     const services = noService ? 'No service yet' : v.services.join(', ');
     const sub = where === 'unpaid' ? [shortDate(v.date), services].filter(Boolean).join(' · ') : services;
     return '<button class="card" data-id="' + esc(v.id) + '">' +
-      '<div class="avatar ' + state + '"' + (state === 'paid' ? ' aria-label="Paid">' + CHECK : '>' + esc(initials(v.name))) + '</div>' +
+      '<div class="avatar ' + state + '"' + (paid ? ' aria-label="' + (v.receipt ? 'Paid, receipt made' : 'Paid, no receipt yet') + '">' + CHECK : '>' + esc(initials(v.name))) + '</div>' +
       '<div class="card-main"><div class="card-name"><bdi>' + esc(v.name) + '</bdi></div>' +
       '<div class="card-sub">' + esc(sub) + '</div></div>' + right +
       '</button>';
@@ -653,9 +728,11 @@
   function renderToday() {
     const d = data.today;
     if (!d || d.date !== localToday()) {
-      // new day: yesterday's list is no use; wait for the sync that is already running
-      $view.innerHTML = skeleton(4);
+      // new day: start from an empty list right away (no waiting); the sync fills it in a moment
+      data.today = { date: localToday(), summary: { total: 0, count: 0 }, visits: [] };
+      persist();
       scheduleSync(0);
+      renderToday();
       return;
     }
     const shownTotal = countTo(d.summary.total, d.summary.count, d.date);
@@ -691,13 +768,56 @@
   function renderUnpaid() {
     const d = data.unpaid;
     if (!d) { $view.innerHTML = skeleton(5); scheduleSync(0); return; }
+    const waiting = d.noReceipt || [];
     $view.innerHTML =
       (d.visits.length
         ? '<p class="list-hint">Swipe a card left when the client pays.</p>' +
           '<div class="cards">' + d.visits.map(swipeCardHtml).join('') + '</div>'
-        : '<div class="empty">Everyone has paid.</div>');
+        : '<div class="empty">Everyone has paid.</div>') +
+      (waiting.length
+        ? '<h2 class="section-title rcpt-title">Paid · waiting for receipt <span>' + waiting.length + '</span></h2>' +
+          '<div class="cards">' + waiting.map((v) =>
+            '<div class="rcpt-item">' + cardHtml(v, 'unpaid') +
+            '<div class="rcpt-row">' +
+            (v.receiptNote ? '<span class="rcpt-note" dir="auto">' + esc(v.receiptNote.split('\n')[0]) + '</span>' : '<span class="rcpt-note muted">Not sent to Finbot yet</span>') +
+            '<button type="button" class="btn small rcpt-btn" data-rcpt="' + esc(v.id) + '"' + (receiptBusy[v.id] ? ' disabled>Creating…' : '>Create receipt') + '</button>' +
+            '</div></div>').join('') + '</div>'
+        : '');
     bindCards('unpaid');
     bindSwipePay();
+    $view.querySelectorAll('[data-rcpt]').forEach((b) => { b.onclick = () => createReceipt(b.dataset.rcpt); });
+  }
+
+  /** Paid in full through payments, but the Finbot receipt isn't made yet (same rule as Code.gs). */
+  function needsReceipt(v) {
+    return !!v.name && v.cost > 0 && !v.receipt && (v.payments || []).length > 0 && v.totalPaid >= v.cost - 0.005;
+  }
+
+  // "Create receipt": runs the receipts script for this one visit. A real document, so: asks first,
+  // waits for any save of this phone to reach the sheet, and the button can't be tapped twice.
+  const receiptBusy = {};
+  async function createReceipt(id) {
+    const v = findLocal(id);
+    if (!v || receiptBusy[id]) return;
+    if (queue.length || queueRunning || stockWaiting() || String(realId(id)).indexOf('tmp-') === 0) {
+      toast('Still saving: try again in a moment', true);
+      return;
+    }
+    if (!(await confirmSheet('Create the receipt?', 'A real חשבונית מס קבלה for ' + v.name + ' (' + money(v.cost) + ') is made in Finbot and sent to the client.', 'Create receipt'))) return;
+    receiptBusy[id] = true;
+    if (state.route === 'unpaid') renderUnpaid();
+    try {
+      const r = await api('createReceipt', { id: realId(id) });
+      if (!r.created) r.visit.receiptNote = r.note;
+      upsertLocal(r.visit, id);
+      if (r.created) toast('Receipt created ✓'); else toast(r.note, true);
+    } catch (e) {
+      toast(e.message, true);
+    } finally {
+      delete receiptBusy[id];
+      if (state.route === 'unpaid' && !$modalRoot.children.length) renderUnpaid();
+      if (state.route === 'today' && !$modalRoot.children.length) renderToday();
+    }
   }
 
   // ───────────── Unpaid: swipe a card left → Limor's Bit / PayBox / Bank transfer, paid in full ─────────────
@@ -2047,6 +2167,19 @@
 
   if ('serviceWorker' in navigator && location.protocol === 'https:') {
     navigator.serviceWorker.register('sw.js').catch(() => {});
+    // A new version was uploaded: the app opens from the phone's copy (instant), and switches to the
+    // new version as soon as it is safe — now if nothing is open or being saved, else when the app is put away.
+    let hadController = !!navigator.serviceWorker.controller, updateReady = false;
+    const safeToReload = () => !queue.length && !queueRunning && !stockWaiting() && !$modalRoot.children.length && !state.form && !sheet.open &&
+      ['today', 'unpaid', 'prices', 'report'].includes(state.route);
+    navigator.serviceWorker.addEventListener('controllerchange', () => {
+      if (!hadController) { hadController = true; return; } // first install, nothing to update
+      updateReady = true;
+      if (document.visibilityState === 'visible' && safeToReload()) location.reload();
+    });
+    document.addEventListener('visibilitychange', () => {
+      if (updateReady && document.visibilityState === 'hidden' && safeToReload()) location.reload();
+    });
   }
 
   // the sticky Today total sits right under the top bar, whatever its height on this phone
