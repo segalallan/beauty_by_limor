@@ -447,6 +447,7 @@
         if (state.route === 'today') renderToday();
         else if (state.route === 'unpaid') renderUnpaid();
         else if (state.route === 'prices') renderPrices();
+        else if (state.route === 'settings') renderSettings();
       }
     } catch (e) {
       // background checks stay quiet; show the error only if you tapped ↻ or today's list can't load
@@ -737,7 +738,7 @@
     }
     const shownTotal = countTo(d.summary.total, d.summary.count, d.date);
     const list = d.visits.length
-      ? '<div class="cards">' + d.visits.map((v) => cardHtml(v, 'today')).join('') + '</div>'
+      ? '<div class="cards">' + d.visits.map(todayCardHtml).join('') + '</div>'
       : '<div class="empty">No clients today yet.<br><a class="btn small" href="#new">Add client</a></div>';
     const u = data.unpaid || {};
     const row = (total, count, label, href) => '<' + (href ? 'a href="' + href + '"' : 'div') + ' class="tot-row' + (href ? ' tot-link' : '') + '"><span class="tot">' + (total === null ? '—' : money(total)) + '</span>' +
@@ -762,6 +763,7 @@
       if (sheet.open) placeStrip();
     };
     bindCards('today');
+    bindSwipePay();
     shownTotal.run();
   }
 
@@ -820,42 +822,67 @@
     }
   }
 
-  // ───────────── Unpaid: swipe a card left → Limor's Bit / PayBox / Bank transfer, paid in full ─────────────
-  const SWIPE_W = 3 * 64 + 2 * 6; // three 64px buttons with 6px gaps
+  // ───────────── swipe a card left to pay in full ─────────────
+  // Unpaid: the card opens on 3 payment methods. Today: a client with no service yet opens on
+  // 3 services, and tapping one swaps them for the 3 payment methods (a client who already has a
+  // service goes straight to the methods). Which 3 are shown is chosen in Settings.
+  const SWIPE_BTN = 64, SWIPE_GAP = 6;
+  const swipeWidth = (n) => n * SWIPE_BTN + Math.max(n - 1, 0) * SWIPE_GAP;
   let swipeOpenId = null;
 
-  // the three quick methods, matched to the names in the Methods list (falls back to a similar one)
-  function quickMethods() {
-    const ms = (data.ref && data.ref.methods) || [];
-    const find = (...tests) => { for (const t of tests) { const m = ms.find((x) => t(String(x).toLowerCase())); if (m) return m; } return null; };
-    return [
-      { kind: 'bit', method: find((x) => x.includes('bit') && x.includes('limor'), (x) => x.includes('bit')) },
-      { kind: 'paybox', method: find((x) => x.includes('paybox')) },
-      { kind: 'bank', method: find((x) => x.includes('bank') || x.includes('transfer')) }
-    ].filter((q) => q.method);
+  // the kind of a method, for its icon and colour on the swipe buttons
+  function methodKind(m) {
+    const k = String(m).toLowerCase();
+    if (k.includes('cash')) return 'cash';
+    if (k.includes('paybox')) return 'paybox';
+    if (k.includes('gift')) return 'gift';
+    if (k.includes('bit')) return 'bit';
+    if (k.includes('bank') || k.includes('transfer')) return 'bank';
+    if (k.includes('card') || k.includes('credit')) return 'credit'; // not 'card': that's the client card's class
+    return 'other';
   }
+  const methodButtons = (methods, amount) => methods.map((m) =>
+    '<button type="button" class="swipe-act ' + methodKind(m) + '" data-m="' + esc(m) + '" aria-label="Paid ' +
+    esc(money(amount)) + ' with ' + esc(m) + '">' + methodIcon(m) + '<span>' + esc(m) + '</span></button>').join('');
+  const priceOf = (s) => { const p = ((data.ref && data.ref.prices) || []).find((x) => x.service === s); return p ? Number(p.price) || 0 : 0; };
 
   function swipeCardHtml(v) {
-    if (needsPrice(v) || !(v.balance > 0)) return cardHtml(v, 'unpaid'); // nothing to pay in full yet
-    const icon = { bit: METHOD_ICONS.bit, paybox: METHOD_ICONS.paybox, bank: METHOD_ICONS.bank };
-    return '<div class="swipe-wrap" data-sw="' + esc(v.id) + '"><div class="swipe-acts">' +
-      quickMethods().map((q) => '<button type="button" class="swipe-act ' + q.kind + '" data-m="' + esc(q.method) + '" aria-label="Paid ' +
-        esc(money(v.balance)) + ' with ' + esc(q.method) + '">' + icon[q.kind] + '<span>' + esc(q.method) + '</span></button>').join('') +
-      '</div>' + cardHtml(v, 'unpaid') + '</div>';
+    const methods = settingsList('unpaidMethods');
+    if (needsPrice(v) || !(v.balance > 0) || !methods.length) return cardHtml(v, 'unpaid'); // nothing to pay in full yet
+    return '<div class="swipe-wrap" data-sw="' + esc(v.id) + '" data-n="' + methods.length + '"><div class="swipe-acts">' +
+      methodButtons(methods, v.balance) + '</div>' + cardHtml(v, 'unpaid') + '</div>';
+  }
+
+  function todayCardHtml(v) {
+    const methods = settingsList('todayMethods');
+    if (!methods.length) return cardHtml(v, 'today');
+    if (!v.services.length) {
+      const services = settingsList('todayServices');
+      if (!services.length) return cardHtml(v, 'today');
+      return '<div class="swipe-wrap" data-sw="' + esc(v.id) + '" data-n="' + services.length + '"><div class="swipe-acts">' +
+        services.map((s) => '<button type="button" class="swipe-act svc" data-s="' + esc(s) + '" aria-label="' + esc(s) + ', ' + esc(money(priceOf(s))) + '">' +
+          '<b dir="auto">' + esc(s) + '</b><small>' + esc(money(priceOf(s))) + '</small></button>').join('') +
+        '</div>' + cardHtml(v, 'today') + '</div>';
+    }
+    if (needsPrice(v) || !(v.balance > 0)) return cardHtml(v, 'today');
+    return '<div class="swipe-wrap" data-sw="' + esc(v.id) + '" data-n="' + methods.length + '"><div class="swipe-acts">' +
+      methodButtons(methods, v.balance) + '</div>' + cardHtml(v, 'today') + '</div>';
   }
 
   function bindSwipePay() {
     swipeOpenId = null;
     $view.querySelectorAll('.swipe-wrap').forEach((wrap) => {
       const card = wrap.querySelector('.card');
+      const acts = wrap.querySelector('.swipe-acts');
       const id = wrap.dataset.sw;
+      const width = () => swipeWidth(Number(wrap.dataset.n) || 3);
       let sx = null, sy = 0, pid = null, decided = false, dragging = false, base = 0, dx = 0, moved = false;
       const place = (x, animate) => { card.style.transition = animate ? '' : 'none'; card.style.transform = x ? 'translateX(' + x + 'px)' : ''; };
       // the swipe starts only on the card itself; anywhere else the page behaves as before
       card.addEventListener('pointerdown', (e) => {
         if (e.pointerType === 'mouse' && e.button !== 0) return;
         sx = e.clientX; sy = e.clientY; pid = e.pointerId; decided = false; dragging = false; moved = false;
-        base = swipeOpenId === id ? -SWIPE_W : 0;
+        base = swipeOpenId === id ? -width() : 0;
       });
       card.addEventListener('pointermove', (e) => {
         if (sx === null || e.pointerId !== pid) return;
@@ -869,15 +896,15 @@
           try { card.setPointerCapture(pid); } catch (err) { /* ignore */ }
         }
         moved = true;
-        place(Math.max(-SWIPE_W - 30, Math.min(0, base + dx)), false);
+        place(Math.max(-width() - 30, Math.min(0, base + dx)), false);
       });
       const end = (e) => {
         if (sx === null || e.pointerId !== pid) return;
         sx = null;
         if (!dragging) return;
-        const open = base + dx < -SWIPE_W / 2;
+        const open = base + dx < -width() / 2;
         swipeOpenId = open ? id : null;
-        place(open ? -SWIPE_W : 0, true);
+        place(open ? -width() : 0, true);
       };
       card.addEventListener('pointerup', end);
       card.addEventListener('pointercancel', end);
@@ -886,21 +913,47 @@
         if (moved) { e.stopImmediatePropagation(); e.preventDefault(); moved = false; return; } // the click that ends a swipe
         if (swipeOpenId === id) { e.stopImmediatePropagation(); e.preventDefault(); closeSwipe(); }
       }, true);
-      wrap.querySelectorAll('.swipe-act').forEach((b) => { b.onclick = () => quickPayInFull(id, b.dataset.m); });
+      const bindMethods = (onPick) => acts.querySelectorAll('[data-m]').forEach((b) => { b.onclick = () => onPick(b.dataset.m); });
+      // Today, no service yet: a service first, then the payment methods for its price
+      acts.querySelectorAll('[data-s]').forEach((b) => {
+        b.onclick = () => {
+          const svc = b.dataset.s;
+          const methods = settingsList('todayMethods');
+          acts.innerHTML = methodButtons(methods, priceOf(svc));
+          acts.classList.add('step2');
+          if (!reduceMotion) acts.animate([{ opacity: 0, transform: 'translateX(12px)' }, { opacity: 1, transform: 'none' }], { duration: 180, easing: EASE });
+          wrap.dataset.n = methods.length;
+          place(-width(), true);
+          bindMethods((m) => quickServiceAndPay(id, svc, m));
+        };
+      });
+      bindMethods((m) => quickPayInFull(id, m));
     });
   }
 
   function closeSwipe() {
-    const w = swipeOpenId && $view.querySelector('.swipe-wrap[data-sw="' + CSS.escape(swipeOpenId) + '"] .card');
+    const wrap = swipeOpenId && $view.querySelector('.swipe-wrap[data-sw="' + CSS.escape(swipeOpenId) + '"]');
+    const w = wrap && wrap.querySelector('.card');
     if (w) { w.style.transition = ''; w.style.transform = ''; }
+    // a Today card that was on its payment step goes back to the services next time
+    if (wrap && wrap.querySelector('.swipe-acts.step2')) setTimeout(() => { if (state.route === 'today' && !sheet.open) renderToday(); }, 260);
     swipeOpenId = null;
   }
   // a tap anywhere else closes an open card
   document.addEventListener('pointerdown', (e) => { if (swipeOpenId && !e.target.closest('.swipe-wrap[data-sw="' + CSS.escape(swipeOpenId) + '"]')) closeSwipe(); }, true);
 
+  function redrawList() {
+    if (sheet.open || $modalRoot.children.length) return;
+    if (state.route === 'unpaid') renderUnpaid(); else if (state.route === 'today') renderToday();
+  }
+
+  // the visit as it is now on the phone (the sheet's answer may have replaced the object since)
+  const currentVisit = (key, fallback) => findLocal(realId(key)) || findLocal(key) || fallback;
+  const withoutPayment = (list, pay) => list.filter((p) => p !== pay && realId(p.id) !== realId(pay.id));
+
   function quickPayInFull(id, method) {
-    const v = data.unpaid && data.unpaid.visits.find((x) => x.id === id);
-    if (!v || !(v.balance > 0)) return;
+    const v = findLocal(id);
+    if (!v || needsPrice(v) || !(v.balance > 0)) return;
     const amount = v.balance;
     const pay = { id: tempId('tmpP-'), method, amount, date: localToday() };
     v.payments.push(pay);
@@ -911,18 +964,134 @@
       payload: () => ({ payment: { id: null, visitId: realId(visitKey), method, amount, date: pay.date } }),
       onOk: (sv, morePending) => { idMap[pay.id] = sv.savedPaymentId; pay.id = sv.savedPaymentId; if (!morePending) applyToOpenForm(sv, visitKey); }
     });
-    renderUnpaid();
+    swipeOpenId = null;
+    redrawList();
     showUndo(money(amount) + ' ' + method + ' saved', () => {
       // take the payment back out: on the phone now, and in the sheet right after the save goes through
-      v.payments = v.payments.filter((p) => p !== pay);
-      finishVisit(v); upsertLocal(v);
-      if (state.route === 'unpaid') renderUnpaid();
+      const cur = currentVisit(visitKey, v);
+      cur.payments = withoutPayment(cur.payments, pay);
+      finishVisit(cur); upsertLocal(cur);
+      redrawList();
       enqueue({
         action: 'deletePayment', visitKey, label: 'Undoing payment ' + money(amount),
         payload: () => ({ paymentId: realId(pay.id) }),
         onOk: (sv, morePending) => { if (!morePending) applyToOpenForm(sv, visitKey); }
       });
     });
+  }
+
+  // the visit's fields as saveVisit wants them, with these services
+  const visitPayload = (v, services) => ({
+    id: realId(v.id), isNew: false, name: v.name, date: v.date || localToday(),
+    services, products: [], amounts: {}, fixes: '', discount: 0, notes: v.notes || ''
+  });
+
+  /** Today: one tap sets the service and pays its full price (one request to Google for both). */
+  function quickServiceAndPay(id, svc, method) {
+    const v = findLocal(id);
+    if (!v || v.services.length) return;
+    const updated = finishVisit(Object.assign({}, v, { services: [svc], products: [], amounts: {}, fixes: '', discount: 0, payments: v.payments.slice() }), true);
+    const amount = updated.balance;
+    if (!(amount > 0)) return;
+    const pay = { id: tempId('tmpP-'), method, amount, date: localToday() };
+    updated.payments.push(pay);
+    finishVisit(updated); rememberMethod(updated.name, method); upsertLocal(updated);
+    const visitKey = updated.id;
+    enqueue({
+      action: 'saveVisit', visitKey, label: 'Saving ' + updated.name,
+      payload: () => ({ visit: visitPayload(updated, [svc]) }),
+      onOk: (sv, morePending) => { if (!morePending) applyToOpenForm(sv, visitKey); }
+    });
+    enqueue({
+      action: 'savePayment', visitKey, label: 'Saving payment ' + money(amount),
+      payload: () => ({ payment: { id: null, visitId: realId(visitKey), method, amount, date: pay.date } }),
+      onOk: (sv, morePending) => { idMap[pay.id] = sv.savedPaymentId; pay.id = sv.savedPaymentId; if (!morePending) applyToOpenForm(sv, visitKey); }
+    });
+    swipeOpenId = null;
+    redrawList();
+    showUndo(svc + ' · ' + money(amount) + ' ' + method + ' saved', () => {
+      // back to how it was: no payment, no service
+      const cur = currentVisit(visitKey, updated);
+      const restored = finishVisit(Object.assign({}, cur, { services: [], products: [], amounts: {}, fixes: '', discount: 0, payments: withoutPayment(cur.payments, pay) }), true);
+      upsertLocal(restored);
+      redrawList();
+      enqueue({
+        action: 'deletePayment', visitKey, label: 'Undoing payment ' + money(amount),
+        payload: () => ({ paymentId: realId(pay.id) }),
+        onOk: (sv, morePending) => { if (!morePending) applyToOpenForm(sv, visitKey); }
+      });
+      enqueue({
+        action: 'saveVisit', visitKey, label: 'Undoing ' + svc,
+        payload: () => ({ visit: visitPayload(restored, []) }),
+        onOk: (sv, morePending) => { if (!morePending) applyToOpenForm(sv, visitKey); }
+      });
+    });
+  }
+
+  // ───────────── Settings (kept on this phone) ─────────────
+  const SETTINGS_STORAGE = 'bbl.settings.v1';
+  let settings = store.get(SETTINGS_STORAGE) || {};
+  // services that can be paid with one tap: a fixed price above ₪0 (not Products, Fix, or typed amounts)
+  const quickServiceChoices = () => ((data.ref && data.ref.prices) || [])
+    .filter((p) => Number(p.price) > 0 && p.service !== 'Products' && p.service !== 'Fix').map((p) => p.service);
+  const methodChoices = () => (data.ref && data.ref.methods) || [];
+  function defaultMethods(...tests) {
+    const ms = methodChoices(), out = [];
+    tests.forEach((t) => { const m = ms.find((x) => !out.includes(x) && t(String(x).toLowerCase())); if (m) out.push(m); });
+    return out;
+  }
+  function settingsDefaults(key) {
+    if (key === 'todayServices') return quickServiceChoices().slice(0, 3);
+    if (key === 'todayMethods') return defaultMethods((x) => x.includes('cash'), (x) => x.includes('bit') && x.includes('limor'), (x) => x.includes('paybox'));
+    // Unpaid: the same three as before Settings existed
+    return defaultMethods((x) => x.includes('bit') && x.includes('limor'), (x) => x.includes('paybox'), (x) => x.includes('bank') || x.includes('transfer'));
+  }
+  /** The chosen 3 (in the order picked), leaving out any that were renamed or removed in the sheet. */
+  function settingsList(key) {
+    const valid = key === 'todayServices' ? quickServiceChoices() : methodChoices();
+    const list = Array.isArray(settings[key]) ? settings[key] : settingsDefaults(key);
+    return list.filter((x) => valid.includes(x)).slice(0, 3);
+  }
+
+  function renderSettings() {
+    const pick = (key, title, hint, choices, icons) => {
+      const chosen = settingsList(key);
+      return '<div class="section-title">' + esc(title) + '</div>' +
+        '<div class="group set-group"><p class="set-hint">' + esc(hint) + ' <b class="set-count">' + chosen.length + ' of 3</b></p>' +
+        '<div class="chips set-chips" data-key="' + key + '">' +
+        choices.map((c) => {
+          const n = chosen.indexOf(c);
+          return '<button type="button" class="chip' + (n >= 0 ? ' on' : '') + '" data-v="' + esc(c) + '" aria-pressed="' + (n >= 0) + '">' +
+            (n >= 0 ? '<i class="set-n">' + (n + 1) + '</i>' : '') + (icons ? methodIcon(c) : '') + '<span dir="auto">' + esc(c) + '</span>' +
+            (key === 'todayServices' ? '<small>' + esc(money(priceOf(c))) + '</small>' : '') + '</button>';
+        }).join('') + '</div></div>';
+    };
+    const pushState = !pushAvailable() ? 'Not set up' : pushOn() ? 'On' : 'Off';
+    $view.innerHTML =
+      '<div class="section-title">Notifications</div>' +
+      '<div class="group set-group"><button type="button" class="set-row" id="pushToggle" role="switch" aria-checked="' + pushOn() + '"' + (pushAvailable() ? '' : ' disabled') + '>' +
+      '<span><b>Notifications on this phone</b><small>' + (pushAvailable() ? 'Out of stock and receipt problems' : "Notifications aren't set up in the Google script") + '</small></span>' +
+      '<span class="switch' + (pushOn() ? ' on' : '') + '" aria-hidden="true"><i></i></span><span class="sr-only">' + pushState + '</span></button></div>' +
+      pick('todayServices', 'Today: swipe services', 'Swipe a client with no service yet to see these. Tap in the order you want them.', quickServiceChoices(), false) +
+      pick('todayMethods', 'Today: swipe payment methods', 'Shown after you tap a service, or right away when the client already has one.', methodChoices(), true) +
+      pick('unpaidMethods', 'Unpaid: swipe payment methods', 'Shown when you swipe a card on Unpaid.', methodChoices(), true) +
+      '<p class="set-foot">Settings are saved on this phone.</p>';
+    $view.querySelectorAll('.set-chips').forEach((box) => {
+      const key = box.dataset.key;
+      box.querySelectorAll('.chip').forEach((c) => {
+        c.onclick = () => {
+          const list = settingsList(key);
+          const v = c.dataset.v, at = list.indexOf(v);
+          if (at >= 0) list.splice(at, 1);
+          else if (list.length >= 3) { toast('3 already chosen: tap one to remove it first', true); return; }
+          else list.push(v);
+          settings[key] = list; store.set(SETTINGS_STORAGE, settings);
+          renderSettings();
+        };
+      });
+    });
+    const t = document.getElementById('pushToggle');
+    if (t) t.onclick = async () => { await togglePush(); if (state.route === 'settings') renderSettings(); };
   }
 
   // "₪250 Limor's Bit saved · Undo" bar, gone after 5 seconds
@@ -974,7 +1143,7 @@
   $eye.onclick = () => { const on = !document.body.classList.contains('hide-totals'); store.set('bbl.hideTotals', on); applyHideTotals(on); };
 
   // the top bar names the screen you're on (the BL mark stays as the brand)
-  const SCREENS = { today: 'Today', unpaid: 'Unpaid', prices: 'Prices', report: 'Report' };
+  const SCREENS = { today: 'Today', unpaid: 'Unpaid', prices: 'Prices', report: 'Report', settings: 'Settings' };
   function setScreenTitle(name) {
     document.getElementById('screenTitle').textContent = SCREENS[name] || 'Beauty by Limor';
     document.getElementById('screenSub').textContent = name === 'today'
@@ -2029,24 +2198,15 @@
   }
 
   // ───────────── notifications (OneSignal) ─────────────
-  const BELL_ON = '<svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/></svg>';
-  const BELL_OFF = '<svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8.7 3A6 6 0 0 1 18 8a21.3 21.3 0 0 0 .6 5"/><path d="M17 17H3s3-2 3-9a4.67 4.67 0 0 1 .3-1.7"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/><path d="m2 2 20 20"/></svg>';
-  const $bell = document.createElement('button');
-  $bell.className = 'icon-btn bell-btn';
-  $bell.hidden = true;
-  $bell.innerHTML = BELL_OFF;
-  $bell.setAttribute('aria-label', 'Turn on notifications');
-  $refresh.parentNode.insertBefore($bell, $refresh);
+  // the on/off switch lives in Settings (side menu)
   let pushStarted = false, pushReady = false, pushError = '';
 
   function pushOn() {
     try { return !!(pushReady && window.OneSignal && window.OneSignal.User.PushSubscription.optedIn); } catch (e) { return false; }
   }
+  const pushAvailable = () => pushStarted;
   function updateBell() {
-    const on = pushOn();
-    $bell.innerHTML = on ? BELL_ON : BELL_OFF;
-    $bell.classList.toggle('on', on);
-    $bell.setAttribute('aria-label', on ? 'Notifications are on' : 'Turn on notifications');
+    if (state.route === 'settings' && !$modalRoot.children.length) renderSettings();
   }
   function initPush() {
     const appId = data && data.ref && data.ref.push && data.ref.push.appId;
@@ -2054,7 +2214,6 @@
     // iPhone: only a web app opened from the Home Screen can get notifications
     if (!('serviceWorker' in navigator) || !('Notification' in window)) return;
     pushStarted = true;
-    $bell.hidden = false;
     const base = location.pathname.replace(/[^/]*$/, ''); // e.g. /beauty-app/ on GitHub Pages
     window.OneSignalDeferred = window.OneSignalDeferred || [];
     window.OneSignalDeferred.push(async (OneSignal) => {
@@ -2083,7 +2242,7 @@
     // still nothing after 20 s: say so instead of 'loading' forever
     setTimeout(() => { if (!pushReady && !pushError) pushError = 'OneSignal is taking too long to start (20 s). Check the internet connection, then close and reopen the app.'; }, 20000);
   }
-  $bell.onclick = async () => {
+  async function togglePush() {
     if (!pushReady) { toast(pushError || 'Notifications are still loading, try again in a moment', !!pushError); return; }
     const OS = window.OneSignal;
     try {
@@ -2104,6 +2263,53 @@
     }
     updateBell();
   };
+
+  // ───────────── side menu: tap the logo (top left) to open or close it ─────────────
+  const $menuBtn = document.getElementById('menuBtn');
+  const $drawer = document.createElement('div');
+  $drawer.className = 'drawer-layer';
+  const DI = (d) => '<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + d + '</svg>';
+  $drawer.innerHTML =
+    '<div class="drawer-catch"></div>' +
+    '<nav class="drawer" id="drawer" aria-label="Menu">' +
+    '<img src="icons/logo-full.svg" alt="Beauty by Limor" class="drawer-logo">' +
+    '<a href="#prices" data-tab="prices">' + DI('<path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/>') + '<span>Prices</span></a>' +
+    '<a href="#report" data-tab="report">' + DI('<path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/>') + '<span>Report</span></a>' +
+    '<a href="#settings" data-tab="settings">' + DI('<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/>') + '<span>Settings</span></a>' +
+    '</nav>';
+  document.body.appendChild($drawer);
+  function openDrawer() {
+    if (sheet.open) return; // a client is open: close it first
+    $drawer.classList.add('open');
+    $menuBtn.setAttribute('aria-expanded', 'true');
+  }
+  function closeDrawer() {
+    $drawer.classList.remove('open');
+    $menuBtn.setAttribute('aria-expanded', 'false');
+  }
+  $menuBtn.onclick = () => { if ($drawer.classList.contains('open')) closeDrawer(); else openDrawer(); };
+  $drawer.querySelector('.drawer-catch').onclick = closeDrawer;
+  // tapping the screen you're already on just closes the menu
+  $drawer.querySelectorAll('a').forEach((a) => a.addEventListener('click', () => { if (location.hash.split('/')[0] === a.getAttribute('href')) closeDrawer(); }));
+  // drag the menu to the left to close it
+  (function dragDrawer() {
+    const nav = $drawer.querySelector('.drawer');
+    let sx = null, dx = 0;
+    nav.addEventListener('pointerdown', (e) => { sx = e.clientX; dx = 0; });
+    nav.addEventListener('pointermove', (e) => {
+      if (sx === null) return;
+      dx = Math.min(0, e.clientX - sx);
+      if (dx < -8) { nav.style.transition = 'none'; nav.style.transform = 'translateX(' + dx + 'px)'; }
+    });
+    const end = () => {
+      if (sx === null) return;
+      sx = null; nav.style.transition = ''; nav.style.transform = '';
+      if (dx < -60) closeDrawer();
+    };
+    nav.addEventListener('pointerup', end);
+    nav.addEventListener('pointercancel', end);
+  })();
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeDrawer(); });
 
   // ───────────── router ─────────────
   function route() {
@@ -2127,13 +2333,14 @@
     const from = new URLSearchParams(query || '').get('from');
     const parts = path.split('/');
     const name = parts[0];
-    if (!['today', 'unpaid', 'prices', 'report', 'visit', 'new'].includes(name)) { location.hash = '#today'; return; }
+    if (!['today', 'unpaid', 'prices', 'report', 'settings', 'visit', 'new'].includes(name)) { location.hash = '#today'; return; }
     const isSheet = name === 'visit' || name === 'new';
     const under = isSheet ? (name === 'new' ? 'today' : (from === 'unpaid' ? 'unpaid' : 'today')) : name;
     state.route = name;
     state.form = null;
     state.formPreview = null;
-    document.querySelectorAll('.tabbar a').forEach((a) => a.classList.toggle('active', a.dataset.tab === under));
+    document.querySelectorAll('.tabbar a, .drawer a').forEach((a) => a.classList.toggle('active', a.dataset.tab === under));
+    closeDrawer();
     setScreenTitle(under);
     $modalRoot.innerHTML = '';
 
@@ -2144,6 +2351,7 @@
       if (name === 'today') renderToday();
       else if (name === 'unpaid') renderUnpaid();
       else if (name === 'report') renderReport(parts[1]);
+      else if (name === 'settings') renderSettings();
       else renderPrices();
     } else {
       // the list stays where it is; only draw it if it isn't the one on screen
@@ -2171,7 +2379,7 @@
     // new version as soon as it is safe — now if nothing is open or being saved, else when the app is put away.
     let hadController = !!navigator.serviceWorker.controller, updateReady = false;
     const safeToReload = () => !queue.length && !queueRunning && !stockWaiting() && !$modalRoot.children.length && !state.form && !sheet.open &&
-      ['today', 'unpaid', 'prices', 'report'].includes(state.route);
+      ['today', 'unpaid', 'prices', 'report', 'settings'].includes(state.route);
     navigator.serviceWorker.addEventListener('controllerchange', () => {
       if (!hadController) { hadController = true; return; } // first install, nothing to update
       updateReady = true;
