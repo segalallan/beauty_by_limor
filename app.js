@@ -853,6 +853,12 @@
       methodButtons(methods, v.balance) + '</div>' + cardHtml(v, 'unpaid') + '</div>';
   }
 
+  const serviceButtons = (services) => services.map((s) => '<button type="button" class="swipe-act svc" data-s="' + esc(s) + '" aria-label="' + esc(s) + ', ' + esc(money(priceOf(s))) + '">' +
+    '<b dir="auto">' + esc(s) + '</b><small>' + esc(money(priceOf(s))) + '</small></button>').join('');
+  // step 2 starts with a small ‹ button: back to the services (picked the wrong one)
+  const BACK_W = 40;
+  const BACK_BTN = '<button type="button" class="swipe-act swipe-back" aria-label="Back to services"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 18l-6-6 6-6"/></svg></button>';
+
   function todayCardHtml(v) {
     const methods = settingsList('todayMethods');
     if (!methods.length) return cardHtml(v, 'today');
@@ -860,9 +866,7 @@
       const services = settingsList('todayServices');
       if (!services.length) return cardHtml(v, 'today');
       return '<div class="swipe-wrap" data-sw="' + esc(v.id) + '" data-n="' + services.length + '"><div class="swipe-acts">' +
-        services.map((s) => '<button type="button" class="swipe-act svc" data-s="' + esc(s) + '" aria-label="' + esc(s) + ', ' + esc(money(priceOf(s))) + '">' +
-          '<b dir="auto">' + esc(s) + '</b><small>' + esc(money(priceOf(s))) + '</small></button>').join('') +
-        '</div>' + cardHtml(v, 'today') + '</div>';
+        serviceButtons(services) + '</div>' + cardHtml(v, 'today') + '</div>';
     }
     if (needsPrice(v) || !(v.balance > 0)) return cardHtml(v, 'today');
     return '<div class="swipe-wrap" data-sw="' + esc(v.id) + '" data-n="' + methods.length + '"><div class="swipe-acts">' +
@@ -875,7 +879,7 @@
       const card = wrap.querySelector('.card');
       const acts = wrap.querySelector('.swipe-acts');
       const id = wrap.dataset.sw;
-      const width = () => swipeWidth(Number(wrap.dataset.n) || 3);
+      const width = () => swipeWidth(Number(wrap.dataset.n) || 3) + (acts.classList.contains('step2') ? BACK_W + SWIPE_GAP : 0);
       let sx = null, sy = 0, pid = null, decided = false, dragging = false, base = 0, dx = 0, moved = false;
       const place = (x, animate) => { card.style.transition = animate ? '' : 'none'; card.style.transform = x ? 'translateX(' + x + 'px)' : ''; };
       // the swipe starts only on the card itself; anywhere else the page behaves as before
@@ -915,18 +919,29 @@
       }, true);
       const bindMethods = (onPick) => acts.querySelectorAll('[data-m]').forEach((b) => { b.onclick = () => onPick(b.dataset.m); });
       // Today, no service yet: a service first, then the payment methods for its price
-      acts.querySelectorAll('[data-s]').forEach((b) => {
+      const slideIn = (from) => { if (!reduceMotion) acts.animate([{ opacity: 0, transform: 'translateX(' + from + 'px)' }, { opacity: 1, transform: 'none' }], { duration: 180, easing: EASE }); };
+      const bindServices = () => acts.querySelectorAll('[data-s]').forEach((b) => {
         b.onclick = () => {
           const svc = b.dataset.s;
           const methods = settingsList('todayMethods');
-          acts.innerHTML = methodButtons(methods, priceOf(svc));
+          acts.innerHTML = BACK_BTN + methodButtons(methods, priceOf(svc));
           acts.classList.add('step2');
-          if (!reduceMotion) acts.animate([{ opacity: 0, transform: 'translateX(12px)' }, { opacity: 1, transform: 'none' }], { duration: 180, easing: EASE });
+          slideIn(12);
           wrap.dataset.n = methods.length;
           place(-width(), true);
           bindMethods((m) => quickServiceAndPay(id, svc, m));
+          acts.querySelector('.swipe-back').onclick = () => {
+            const services = settingsList('todayServices');
+            acts.innerHTML = serviceButtons(services);
+            acts.classList.remove('step2');
+            slideIn(-12);
+            wrap.dataset.n = services.length;
+            place(-width(), true);
+            bindServices();
+          };
         };
       });
+      bindServices();
       bindMethods((m) => quickPayInFull(id, m));
     });
   }

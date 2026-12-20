@@ -817,7 +817,7 @@ body.hide-totals .tot::after { content: '₪ ••••'; position: absolute; 
 .rcpt-btn { flex: none; }
 
 /* ═════════ Side menu: tap the logo (top left) ═════════ */
-.menu-btn { flex: none; border: 0; background: transparent; padding: 4px; margin: -4px; border-radius: 12px; display: grid; place-items: center; -webkit-tap-highlight-color: transparent; }
+.menu-btn { flex: none; border: 0; background: transparent; padding: 4px 6px 4px 2px; margin: -4px -2px -4px -6px; border-radius: 12px; display: flex; align-items: center; gap: 6px; color: var(--ink); -webkit-tap-highlight-color: transparent; }
 .menu-btn:active { background: var(--accent-soft); }
 .drawer-layer { position: fixed; inset: 0; z-index: 70; pointer-events: none; }
 .drawer-catch { position: absolute; inset: 0; background: rgba(43, 29, 36, .28); opacity: 0; transition: opacity .22s ease; }
@@ -827,7 +827,7 @@ body.hide-totals .tot::after { content: '₪ ••••'; position: absolute; 
 .drawer-layer.open { pointer-events: auto; }
 .drawer-layer.open .drawer-catch { opacity: 1; }
 .drawer-layer.open .drawer { transform: none; }
-.drawer-logo { width: 150px; height: auto; margin: 4px 10px 18px; }
+.drawer-logo { width: 72px; height: auto; margin: 2px 14px 14px; }
 .drawer a { display: flex; align-items: center; gap: 14px; padding: 13px 14px; border-radius: 14px; color: var(--ink); text-decoration: none; font-size: 17px; font-weight: 600; }
 .drawer a svg { color: var(--muted); }
 .drawer a:active { background: var(--accent-soft); }
@@ -863,3 +863,4 @@ body.hide-totals .tot::after { content: '₪ ••••'; position: absolute; 
 .switch.on i { transform: translateX(20px); }
 .set-foot { text-align: center; font-size: 13px; color: var(--muted); margin: 18px 0 0; }
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+.swipe-act.swipe-back { width: 40px; background: #f1e6e9; color: var(--muted); }
