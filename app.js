@@ -859,18 +859,21 @@
   const BACK_W = 40;
   const BACK_BTN = '<button type="button" class="swipe-act swipe-back" aria-label="Back to services"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 18l-6-6 6-6"/></svg></button>';
 
+  // Today: every card can also be swiped right, which uncovers this red strip and asks to delete
+  const DELETE_AT = 90; // how far right (px) the card must be let go to ask
+  const DELETE_STRIP = '<div class="swipe-del" aria-hidden="true"><span><svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v5M14 11v5"/></svg>Delete</span></div>';
+
   function todayCardHtml(v) {
     const methods = settingsList('todayMethods');
-    if (!methods.length) return cardHtml(v, 'today');
-    if (!v.services.length) {
+    let n = 0, buttons = '';
+    if (methods.length && !v.services.length) {
       const services = settingsList('todayServices');
-      if (!services.length) return cardHtml(v, 'today');
-      return '<div class="swipe-wrap" data-sw="' + esc(v.id) + '" data-n="' + services.length + '"><div class="swipe-acts">' +
-        serviceButtons(services) + '</div>' + cardHtml(v, 'today') + '</div>';
+      n = services.length; buttons = serviceButtons(services);
+    } else if (methods.length && !needsPrice(v) && v.balance > 0) {
+      n = methods.length; buttons = methodButtons(methods, v.balance);
     }
-    if (needsPrice(v) || !(v.balance > 0)) return cardHtml(v, 'today');
-    return '<div class="swipe-wrap" data-sw="' + esc(v.id) + '" data-n="' + methods.length + '"><div class="swipe-acts">' +
-      methodButtons(methods, v.balance) + '</div>' + cardHtml(v, 'today') + '</div>';
+    return '<div class="swipe-wrap" data-sw="' + esc(v.id) + '" data-n="' + n + '">' + DELETE_STRIP +
+      '<div class="swipe-acts">' + buttons + '</div>' + cardHtml(v, 'today') + '</div>';
   }
 
   function bindSwipePay() {
@@ -879,7 +882,8 @@
       const card = wrap.querySelector('.card');
       const acts = wrap.querySelector('.swipe-acts');
       const id = wrap.dataset.sw;
-      const width = () => swipeWidth(Number(wrap.dataset.n) || 3) + (acts.classList.contains('step2') ? BACK_W + SWIPE_GAP : 0);
+      const canDelete = !!wrap.querySelector('.swipe-del');
+      const width = () => swipeWidth(Number(wrap.dataset.n)) + (acts.classList.contains('step2') ? BACK_W + SWIPE_GAP : 0);
       let sx = null, sy = 0, pid = null, decided = false, dragging = false, base = 0, dx = 0, moved = false;
       const place = (x, animate) => { card.style.transition = animate ? '' : 'none'; card.style.transform = x ? 'translateX(' + x + 'px)' : ''; };
       // the swipe starts only on the card itself; anywhere else the page behaves as before
@@ -900,13 +904,18 @@
           try { card.setPointerCapture(pid); } catch (err) { /* ignore */ }
         }
         moved = true;
-        place(Math.max(-width() - 30, Math.min(0, base + dx)), false);
+        const w = width(); // 0 = nothing to pay here, so the card doesn't move left
+        const x = Math.max(w ? -w - 30 : 0, Math.min(canDelete && !base ? DELETE_AT + 50 : 0, base + dx));
+        wrap.classList.toggle('deleting', x > 0);
+        wrap.classList.toggle('armed', x >= DELETE_AT);
+        place(x, false);
       });
       const end = (e) => {
         if (sx === null || e.pointerId !== pid) return;
         sx = null;
         if (!dragging) return;
-        const open = base + dx < -width() / 2;
+        if (e.type === 'pointerup' && wrap.classList.contains('armed')) { askSwipeDelete(id, wrap, place); return; }
+        const open = width() > 0 && base + dx < -width() / 2;
         swipeOpenId = open ? id : null;
         place(open ? -width() : 0, true);
       };
@@ -944,6 +953,60 @@
       bindServices();
       bindMethods((m) => quickPayInFull(id, m));
     });
+  }
+
+  // swiped right far enough: the card waits, half open, while the pop-up asks
+  function askSwipeDelete(id, wrap, place) {
+    const find = () => findLocal(realId(id)) || findLocal(id);
+    const v = find();
+    const back = () => {
+      place(0, true);
+      setTimeout(() => { wrap.classList.remove('deleting', 'armed'); redrawList(); }, 260); // also shows anything synced meanwhile
+    };
+    if (!v) { back(); return; }
+    place(DELETE_AT, true);
+    confirmDelete(v).then((ok) => {
+      if (!ok) { back(); return; }
+      const cur = find();
+      if (cur) { deleteVisitNow(cur); toast('Deleted'); }
+      redrawList();
+    });
+  }
+
+  /** The pop-up in the middle of the screen. Anything but OK (Go back, a tap outside, Esc) keeps the client. */
+  function confirmDelete(v) {
+    return new Promise((resolve) => {
+      const paid = (v.payments || []).reduce((t, p) => t + (Number(p.amount) || 0), 0);
+      const wrap = document.createElement('div');
+      wrap.className = 'backdrop center';
+      wrap.innerHTML = '<div class="ask" role="alertdialog" aria-modal="true" aria-labelledby="askTitle" aria-describedby="askText">' +
+        '<h2 id="askTitle">Are you sure you want to delete this client permanently?</h2>' +
+        '<div id="askText"><p class="ask-who"><bdi>' + esc(v.name) + '</bdi></p>' +
+        '<p>Today\'s visit is deleted from the sheet and can\'t be brought back.</p>' +
+        (paid > 0 ? '<p class="ask-warn">The ' + esc(money(paid)) + ' already paid is deleted too.</p>' : '') +
+        (v.receipt ? '<p class="ask-warn">The receipt stays in Finbot and isn\'t cancelled.</p>' : '') + '</div>' +
+        '<div class="ask-btns"><button type="button" class="btn secondary" data-back>Go back</button>' +
+        '<button type="button" class="btn ask-ok" data-ok>OK</button></div></div>';
+      const done = (ok) => { document.removeEventListener('keydown', onKey); window.removeEventListener('hashchange', onNav); wrap.remove(); resolve(ok); };
+      const onKey = (e) => { if (e.key === 'Escape') done(false); };
+      const onNav = () => done(false); // the phone's back button
+      wrap.addEventListener('click', (e) => { if (e.target === wrap) done(false); });
+      wrap.querySelector('[data-back]').onclick = () => done(false);
+      wrap.querySelector('[data-ok]').onclick = () => done(true);
+      document.addEventListener('keydown', onKey);
+      window.addEventListener('hashchange', onNav);
+      $modalRoot.appendChild(wrap);
+      wrap.querySelector('[data-back]').focus({ preventScroll: true });
+    });
+  }
+
+  /** Deletes the visit's row and its payments: off the screen now, from the sheet in the background. */
+  function deleteVisitNow(visit) {
+    const key = visit.id;
+    hideUndo(); // an Undo for a payment on this visit has nothing left to undo
+    adjustStockLocal(visit.products, []);
+    removeLocal(key);
+    enqueue({ action: 'deleteVisit', label: 'Deleting ' + visit.name, visitKey: key, payload: () => ({ id: realId(key) }) });
   }
 
   function closeSwipe() {
@@ -1116,6 +1179,7 @@
   $undo.innerHTML = '<span></span><button type="button">Undo</button>';
   document.body.appendChild($undo);
   let undoTimer = null;
+  function hideUndo() { clearTimeout(undoTimer); $undo.classList.remove('show'); }
   function showUndo(text, onUndo) {
     $undo.querySelector('span').textContent = text;
     $undo.classList.add('show');
@@ -2114,10 +2178,7 @@
       };
       $('#deleteVisit').onclick = async () => {
         if (!(await confirmSheet('Delete this row permanently?', 'The visit and its payments are deleted from the sheet. This cannot be undone from the app.', 'Delete permanently', true))) return;
-        const key = visit.id;
-        adjustStockLocal(visit.products, []);
-        removeLocal(key);
-        enqueue({ action: 'deleteVisit', label: 'Deleting ' + visit.name, visitKey: key, payload: () => ({ id: realId(key) }) });
+        deleteVisitNow(visit);
         toast('Deleted');
         location.hash = '#' + backTo;
       };

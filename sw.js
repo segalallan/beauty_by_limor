@@ -3,7 +3,7 @@
 // background and the copy updated, so a new upload shows up the next time the app is opened
 // (the app reloads itself into it as soon as nothing is open or being saved).
 // Data from Google (the API) is never cached here.
-const CACHE = 'beauty-shell-v41';
+const CACHE = 'beauty-shell-v42';
 const SHELL = [
   './', './index.html', './styles.css', './app.js', './config.js', './manifest.webmanifest',
   './icons/icon-192.png', './icons/icon-512.png', './icons/apple-touch-icon.png', './icons/logo-mark.svg', './icons/logo-full.svg',
