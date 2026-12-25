@@ -885,3 +885,47 @@ body.hide-totals .tot::after { content: '₪ ••••'; position: absolute; 
 .ask-btns .ask-ok { background: var(--red); border-color: var(--red); color: #fff; }
 @keyframes ask-in { from { transform: scale(.94); opacity: 0; } }
 @media (prefers-reduced-motion: reduce) { .ask { animation: none; } }
+
+/* ═════════ Earlier days: ‹ date › under the totals ═════════ */
+.day-nav { display: flex; align-items: center; justify-content: space-between; margin: -6px 0 6px; }
+.day-nav .icon-btn:disabled { opacity: .25; }
+.day-pick { position: relative; display: flex; align-items: center; gap: 8px; min-height: 44px; padding: 0 14px; font-size: 15px; font-weight: 600; color: var(--ink); }
+.day-pick svg { color: var(--muted); }
+.day-pick input { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; border: 0; cursor: pointer; }
+
+/* ═════════ Clients: name suggestions, search, one page per client ═════════ */
+.name-sugg { margin-bottom: 10px; border-radius: 16px; background: var(--surface); box-shadow: var(--card-shadow); overflow: hidden; }
+.name-sugg button { display: block; width: 100%; min-height: 48px; padding: 8px 14px; border: 0; border-bottom: 1px solid var(--line); background: transparent; color: var(--ink); font: inherit; text-align: left; cursor: pointer; }
+.name-sugg button:last-child { border-bottom: 0; }
+.name-sugg button:active { background: var(--accent-soft); }
+.name-sugg b { display: block; font-size: 16px; }
+.name-sugg small { display: block; font-size: 13px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.cl-line { display: flex; align-items: center; gap: 8px; max-width: 100%; min-height: 36px; padding: 0; border: 0; background: transparent; font: inherit; font-size: 13.5px; color: var(--muted); text-align: left; cursor: pointer; }
+.cl-line span { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.cl-line b { flex: none; color: var(--accent); }
+.cl-line.hidden, .name-sugg.hidden { display: none; }
+.cl-search { margin-bottom: 12px; }
+.cl-search input { padding-right: 16px; }
+.cl-more { text-align: center; }
+.client-page { background: var(--bg); height: 88dvh; padding-top: 16px; }
+.cl-head { display: flex; align-items: flex-start; gap: 10px; }
+.cl-head > div { flex: 1; min-width: 0; }
+.cl-head h2 { margin: 0; font-size: 22px; font-weight: 800; overflow-wrap: anywhere; }
+.cl-head p { margin: 2px 0 12px; font-size: 14px; }
+.cl-facts { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.cl-fact { background: var(--surface); border-radius: 14px; padding: 10px 14px; box-shadow: var(--card-shadow); min-width: 0; }
+.cl-fact span { display: block; font-size: 13px; color: var(--muted); }
+.cl-fact b { font-size: 16px; overflow-wrap: anywhere; }
+.cl-fact b.owes, .cl-amt.owes { color: var(--orange); }
+body.hide-totals .cl-money { font-size: 0; }
+body.hide-totals .cl-money::after { content: '₪ ••••'; font-size: 16px; }
+.cl-visits { padding: 0 14px; }
+.cl-visit { display: grid; grid-template-columns: 62px minmax(0, 1fr) auto; column-gap: 10px; align-items: baseline; width: 100%; padding: 12px 0; border: 0; border-bottom: 1px solid var(--line); background: transparent; color: var(--ink); font: inherit; text-align: left; cursor: pointer; }
+.cl-visit:last-child { border-bottom: 0; }
+.cl-visit:disabled { cursor: default; }
+.cl-date { font-size: 13.5px; color: var(--muted); }
+.cl-what b { font-size: 15px; font-weight: 600; }
+.cl-what small { display: block; font-size: 13px; color: var(--muted); overflow-wrap: anywhere; }
+.cl-what .cl-note { color: var(--ink); background: var(--accent-soft); border-radius: 8px; padding: 4px 8px; margin-top: 4px; white-space: pre-line; }
+.cl-amt { font-weight: 700; text-align: end; font-variant-numeric: tabular-nums; }
+.cl-amt small { display: block; font-size: 12px; font-weight: 500; }

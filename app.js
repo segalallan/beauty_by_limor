@@ -145,7 +145,89 @@
   function findLocal(id) {
     const all = (data.today ? data.today.visits : []).concat(data.unpaid ? data.unpaid.visits : []);
     if (data.unpaid && data.unpaid.noReceipt) all.push(...data.unpaid.noReceipt);
-    return all.find((v) => v.id === id) || null;
+    return all.find((v) => v.id === id) || findLookedUp(id);
+  }
+
+  // ───────────── earlier days and client history (looked up when needed, kept in memory) ─────────────
+  const CLIENTS_STORAGE = 'bbl.clients.v1';
+  const dayVisits = {};     // "yyyy-MM-dd" → that day's visits (never today: that's data.today)
+  let daysChange = -1;      // the sheet's change number the days above belong to
+  const clientVisits = {};  // client key → { change, visits (newest first) }
+  let clientList = store.get(CLIENTS_STORAGE); // { change, list: [[name, visits, last visit, usual service]] }
+  const LOOKBACK_DAYS = 14; // days fetched at once, so stepping back is instant
+  const shiftDay = (iso, n) => {
+    const d = new Date(iso + 'T12:00:00'); d.setDate(d.getDate() + n);
+    return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+  };
+  const sheetChange = () => (data && data.change) || 0;
+  const clientsStale = () => !clientList || clientList.change < sheetChange();
+  const clientInfo = (name) => {
+    const c = clientList && methodKey(name) && clientList.list.find((x) => methodKey(x[0]) === methodKey(name));
+    return c ? { name: c[0], visits: c[1], last: c[2], usual: c[3] } : null;
+  };
+
+  function findLookedUp(id) {
+    for (const list of Object.values(dayVisits)) { const v = list.find((x) => x.id === id); if (v) return v; }
+    for (const c of Object.values(clientVisits)) { const v = c.visits.find((x) => x.id === id); if (v) return v; }
+    return null;
+  }
+
+  /** A visit was saved (next) or deleted (next = null) here: keep what was looked up right, without asking Google again. */
+  function updateLookedUp(ids, prev, next) {
+    const keep = (x) => !ids.includes(x.id);
+    Object.keys(dayVisits).forEach((d) => { dayVisits[d] = dayVisits[d].filter(keep); });
+    Object.values(clientVisits).forEach((c) => { c.visits = c.visits.filter(keep); });
+    if (next && next.name) {
+      const day = next.date !== localToday() && dayVisits[next.date];
+      if (day) { day.push(next); day.sort((a, b) => (a.rowNumber || 1e9) - (b.rowNumber || 1e9)); }
+      const c = clientVisits[methodKey(next.name)];
+      if (c) { c.visits.push(next); c.visits.sort((a, b) => a.date > b.date ? -1 : a.date < b.date ? 1 : (b.rowNumber || 1e9) - (a.rowNumber || 1e9)); }
+    }
+    if (!clientList) return;
+    const from = prev && methodKey(prev.name), to = next && methodKey(next.name);
+    const at = (k) => clientList.list.findIndex((x) => methodKey(x[0]) === k);
+    if (from && from !== to) { const i = at(from); if (i >= 0 && --clientList.list[i][1] <= 0) clientList.list.splice(i, 1); }
+    if (to && from !== to) {
+      const i = at(to);
+      if (i < 0) clientList.list.push([next.name.trim().replace(/\s+/g, ' '), 1, next.date, '']);
+      else { clientList.list[i][1]++; if (next.date > clientList.list[i][2]) clientList.list[i][2] = next.date; }
+    }
+    if (from !== to) store.set(CLIENTS_STORAGE, clientList);
+  }
+
+  // our own save is already in the lists above, so they are as new as the sheet
+  function lookedUpIsCurrent(before, now) {
+    if (daysChange === before) daysChange = now;
+    if (clientList && clientList.change === before) { clientList.change = now; store.set(CLIENTS_STORAGE, clientList); }
+    Object.values(clientVisits).forEach((c) => { if (c.change === before) c.change = now; });
+  }
+
+  const saving = () => !!(queue.length || queueRunning);
+  const oldScript = (e) => /Unknown action/.test(e.message) ? 'Update the Google script (Code.gs) first: this needs the new version.' : e.message;
+  const lookupBusy = {};
+  /** Fetches the two weeks up to `to` in the background (and the list of clients, when it is out of date). */
+  async function loadDays(to) {
+    if (lookupBusy[to]) return;
+    lookupBusy[to] = true;
+    const gen = editGen;
+    let error = null, again = false;
+    try {
+      const from = shiftDay(to, 1 - LOOKBACK_DAYS);
+      const r = await api('days', { from, to, clients: clientsStale() });
+      if (gen !== editGen || saving() || r.change < daysChange) again = true; // from before a save made meanwhile
+      else {
+        if (r.change !== daysChange) { Object.keys(dayVisits).forEach((d) => { delete dayVisits[d]; }); daysChange = r.change; }
+        for (let d = to; d >= from; d = shiftDay(d, -1)) if (d !== localToday()) dayVisits[d] = r.days[d] || [];
+        if (r.clients) {
+          clientList = { change: r.change, list: r.clients };
+          store.set(CLIENTS_STORAGE, clientList);
+          if (state.clientsLoaded) state.clientsLoaded();
+        }
+      }
+    } catch (e) { error = e; } finally { delete lookupBusy[to]; }
+    if (again) { setTimeout(() => { if (state.route === 'day') redrawList(); else loadDays(to); }, 1500); return; }
+    if (state.route === 'day' && !(error && dayVisits[state.day])) { if (error) renderDay(state.day, oldScript(error)); else redrawList(); }
+    else if (error && state.route === 'clients' && !clientList && state.clientsLoaded) state.clientsLoaded(oldScript(error));
   }
 
   const inThisMonth = (v) => !!(v && v.name && v.date && v.date.slice(0, 7) === localToday().slice(0, 7));
@@ -243,6 +325,7 @@
       data.today.summary = { total: data.today.visits.reduce((s, x) => s + x.cost, 0), count: data.today.visits.length };
       if (data.today.date === today && before < PARTY_AT && data.today.summary.total >= PARTY_AT) celebrate();
     }
+    updateLookedUp([key, v.id], prev || (String(key).indexOf('tmp-') === 0 ? null : v), v);
     refreshUnderlay();
     if (data.unpaid) {
       // "Paid · waiting for receipt" on the Unpaid tab
@@ -261,7 +344,9 @@
   }
 
   function removeLocal(id) {
-    adjustMonth(findLocal(id), null);
+    const gone = findLocal(id);
+    adjustMonth(gone, null);
+    updateLookedUp([id], gone, null);
     if (data.today) {
       data.today.visits = data.today.visits.filter((x) => x.id !== id);
       data.today.summary = { total: data.today.visits.reduce((s, x) => s + x.cost, 0), count: data.today.visits.length };
@@ -331,7 +416,7 @@
   // our own save moved the change counter by exactly one: nothing new from the other phone, no full sync needed
   function noteOwnChange() {
     const c = api.lastChange;
-    if (typeof c === 'number' && data && typeof data.change === 'number' && c === data.change + 1) { data.change = c; persist(); }
+    if (typeof c === 'number' && data && typeof data.change === 'number' && c === data.change + 1) { lookedUpIsCurrent(data.change, c); data.change = c; persist(); }
   }
 
   // The first op in the queue plus the ops queued by the same tap right after it (at most 10)
@@ -422,11 +507,18 @@
   }
 
   // ───────────── sync ─────────────
-  let syncing = false, syncTimer = null;
+  let syncing = false, syncTimer = null, lookedAhead = false;
 
   function scheduleSync(ms) {
     clearTimeout(syncTimer);
     syncTimer = setTimeout(() => sync(), ms || 0);
+  }
+
+  // once per app open, after the lists are in: get the last two weeks and the client names ready
+  function lookAhead() {
+    if (lookedAhead) return;
+    lookedAhead = true;
+    setTimeout(() => loadDays(localToday()), 1200);
   }
 
   // Silent background check for changes made elsewhere (e.g. by the other phone).
@@ -448,7 +540,9 @@
         else if (state.route === 'unpaid') renderUnpaid();
         else if (state.route === 'prices') renderPrices();
         else if (state.route === 'settings') renderSettings();
+        else if (state.route === 'day') renderDay(state.day);
       }
+      lookAhead();
     } catch (e) {
       // background checks stay quiet; show the error only if you tapped ↻ or today's list can't load
       if (manual === true || (state.route === 'today' && (!data.today || data.today.date !== localToday()))) toast(e.message, true);
@@ -492,7 +586,9 @@
   function logout() {
     store.del(KEY_STORAGE);
     store.del(DATA_STORAGE);
-    data = null;
+    store.del(CLIENTS_STORAGE);
+    data = null; clientList = null;
+    [dayVisits, clientVisits].forEach((m) => Object.keys(m).forEach((k) => { delete m[k]; }));
     renderLogin();
   }
 
@@ -519,6 +615,7 @@
         data = { ref: d.ref, today: d.today, unpaid: d.unpaid, change: d.change, syncedAt: Date.now() };
         persist();
         document.body.classList.remove('login-open');
+        lookAhead();
         if (location.hash === '#today') route(); else location.hash = '#today';
       } catch (e) {
         store.del(KEY_STORAGE);
@@ -537,6 +634,8 @@
     return !!v.date && v.date < localToday() && noPrice && !(v.services.length && v.totalPaid > 0);
   }
   const needsPrice = (v) => !(v.cost > 0);
+  // rows from before the receipts script never get a receipt, so they aren't "waiting" for one
+  const receiptDone = (v) => v.receipt || (v.rowNumber && v.rowNumber < RECEIPTS_FROM_ROW);
 
   const CHECK = '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>';
   const shortDate = (iso) => iso ? new Date(iso + 'T12:00:00').toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short' }) : '';
@@ -548,9 +647,10 @@
    * `where` is 'today' (amounts are the visit's cost) or 'unpaid' (amounts are what's left, with the date).
    */
   function cardHtml(v, where) {
-    const noService = !v.services.length;
+    const noService = !v.services.length && !(v.cost > 0); // (some old rows have a price but no service)
     const noPrice = !noService && needsPrice(v);
     const paid = !noService && !noPrice && v.status === 'Paid';
+    const settled = receiptDone(v);
     const left = Math.max(v.balance, 0);
     let state, right;
     if (noService) {
@@ -561,24 +661,27 @@
       right = '<div class="card-amount owes">No price<small>add the amount</small></div>';
     } else if (paid) {
       // green ✓ = paid and the receipt exists; yellow ✓ = paid, receipt not made yet
-      state = v.receipt ? 'paid' : 'paid pending';
-      right = '<div class="card-amount">' + money(v.cost) + '<small class="paid' + (v.receipt ? '' : ' pending') + '">' + (v.receipt ? 'Paid' : 'Paid · no receipt') + '</small></div>';
+      state = settled ? 'paid' : 'paid pending';
+      right = '<div class="card-amount">' + money(v.cost) + '<small class="paid' + (settled ? '' : ' pending') + '">' + (settled ? 'Paid' : 'Paid · no receipt') + '</small></div>';
     } else {
       state = 'owes';
       right = '<div class="card-amount owes">' + money(left) + '<small>' + (v.totalPaid > 0 ? 'of ' + money(v.cost) + ' left' : 'owes all') + '</small></div>';
     }
-    const services = noService ? 'No service yet' : v.services.join(', ');
+    const services = noService ? 'No service yet' : v.services.join(', ') || 'No service listed';
     const sub = where === 'unpaid' ? [shortDate(v.date), services].filter(Boolean).join(' · ') : services;
-    return '<button class="card" data-id="' + esc(v.id) + '">' +
-      '<div class="avatar ' + state + '"' + (paid ? ' aria-label="' + (v.receipt ? 'Paid, receipt made' : 'Paid, no receipt yet') + '">' + CHECK : '>' + esc(initials(v.name))) + '</div>' +
+    return '<button class="card"' + (v.id ? ' data-id="' + esc(v.id) + '"' : ' disabled') + '>' +
+      '<div class="avatar ' + state + '"' + (paid ? ' aria-label="' + (settled ? (v.receipt ? 'Paid, receipt made' : 'Paid') : 'Paid, no receipt yet') + '">' + CHECK : '>' + esc(initials(v.name))) + '</div>' +
       '<div class="card-main"><div class="card-name"><bdi>' + esc(v.name) + '</bdi></div>' +
       '<div class="card-sub">' + esc(sub) + '</div></div>' + right +
       '</button>';
   }
 
+  // a visit's address; `from` is the screen to go back to: today, unpaid, day/2026-12-24, clients/<name>
+  const visitHash = (id, from) => '#visit/' + encodeURIComponent(id) + '?from=' + encodeURIComponent(from);
+
   function bindCards(from) {
     $view.querySelectorAll('.card[data-id]').forEach((c) => {
-      c.onclick = () => { location.hash = '#visit/' + encodeURIComponent(c.dataset.id) + '?from=' + from; };
+      c.onclick = () => { location.hash = visitHash(c.dataset.id, from); };
     });
     if (sheet.open) placeStrip();
   }
@@ -636,6 +739,13 @@
     $sheetLayer.style.setProperty('--sheet-top', Math.min(top, window.innerHeight * 0.4) + 'px');
   }
 
+  function drawUnder(under) {
+    if (under === 'unpaid') renderUnpaid();
+    else if (under.indexOf('day/') === 0) renderDay(under.slice(4));
+    else if (under.indexOf('clients') === 0) renderClients();
+    else renderToday();
+  }
+
   /** Re-draw the list behind the sheet (new amounts, a new card, the climbing total) */
   let underlayQueued = false;
   function refreshUnderlay() {
@@ -644,7 +754,7 @@
     requestAnimationFrame(() => {
       underlayQueued = false;
       if (!sheet.open) return;
-      if (sheet.under === 'unpaid') renderUnpaid(); else renderToday();
+      drawUnder(sheet.under);
       if (state.formPreview) state.formPreview();
     });
   }
@@ -754,7 +864,8 @@
       row(u.week ? u.week.total : null, u.week ? u.week.count : null, 'This week') +
       row(u.month ? u.month.total : null, u.month ? u.month.count : null, monthName(localToday()), '#report') +
       '</div></div>' +
-      list;
+      dayNav(d.date) + list;
+    bindDayNav(d.date);
     const box = $view.querySelector('.totals');
     box.querySelector('.tot-today').onclick = () => {
       totalsOpen = !totalsOpen; store.set('bbl.totalsOpen', totalsOpen);
@@ -767,13 +878,158 @@
     shownTotal.run();
   }
 
+  // ───────────── earlier days: ‹ › under the totals, or pick a date ─────────────
+  const CHEV = (d) => '<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="' + d + '"/></svg>';
+  function dayNav(date) {
+    const isToday = date === localToday();
+    return '<div class="day-nav">' +
+      '<button type="button" class="icon-btn" id="dayPrev" aria-label="Day before">' + CHEV('M15 18l-6-6 6-6') + '</button>' +
+      '<label class="day-pick"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="17" rx="2"/><path d="M3 9h18M8 2v4M16 2v4"/></svg>' +
+      '<span>' + (isToday ? 'Earlier days' : esc(shortDate(date))) + '</span>' +
+      '<input type="date" id="dayPick" aria-label="Choose a day" max="' + localToday() + '" value="' + esc(date) + '"></label>' +
+      '<button type="button" class="icon-btn" id="dayNext" aria-label="Day after"' + (isToday ? ' disabled' : '') + '>' + CHEV('M9 18l6-6-6-6') + '</button></div>';
+  }
+  function bindDayNav(date) {
+    const go = (d) => {
+      if (!d || d === date) return;
+      const to = d >= localToday() ? '#today' : '#day/' + d;
+      // stepping through days doesn't pile up behind the phone's back button
+      if (state.route === 'day') location.replace(to); else location.hash = to;
+    };
+    const pick = document.getElementById('dayPick');
+    document.getElementById('dayPrev').onclick = () => go(shiftDay(date, -1));
+    document.getElementById('dayNext').onclick = () => go(shiftDay(date, 1));
+    pick.onclick = () => { try { pick.showPicker(); } catch (e) { /* opens by itself */ } };
+    pick.onchange = () => go(pick.value);
+  }
+
+  function renderDay(date, error) {
+    const visits = dayVisits[date];
+    const total = visits ? visits.reduce((t, v) => t + v.cost, 0) : null;
+    $view.innerHTML =
+      '<div class="summary sticky totals"><div class="tot-row"><span class="tot">' + (visits ? money(total) : '—') + '</span>' +
+      '<span class="tot-n">' + (visits ? plural(visits.length, 'client') : '') + '</span><span class="tot-l">' + esc(dayTitle(date)) + '</span></div></div>' +
+      dayNav(date) +
+      (visits
+        ? (visits.length ? '<div class="cards">' + visits.map((v) => v.id ? todayCardHtml(v) : cardHtml(v, 'today')).join('') + '</div>' : '<div class="empty">No clients on this day.</div>')
+        : error ? '<div class="empty">' + esc(error) + '<br><button type="button" class="btn small" id="dayRetry">Try again</button></div>' : skeleton(4));
+    bindDayNav(date);
+    bindCards('day/' + date);
+    bindSwipePay();
+    const retry = document.getElementById('dayRetry');
+    if (retry) retry.onclick = () => renderDay(date);
+    if (error) return;
+    if (!visits || daysChange < sheetChange()) loadDays(date);
+    else if (!dayVisits[shiftDay(date, -3)]) loadDays(shiftDay(date, -1)); // near the end of what's here: get the next two weeks ready
+  }
+  const dayTitle = (date) => date === shiftDay(localToday(), -1) ? 'Yesterday' : new Date(date + 'T12:00:00').toLocaleDateString('en-GB', { weekday: 'long' });
+
+  // ───────────── clients: search, and one page per client ─────────────
+  /** Clients whose name (or a word in it) starts with q come first, then names that contain it; recent clients first. */
+  function findClients(q, limit) {
+    const k = methodKey(q), out = [];
+    ((clientList && clientList.list) || []).forEach((c) => {
+      const n = methodKey(c[0]);
+      const rank = n.startsWith(k) ? 0 : (' ' + n).includes(' ' + k) ? 1 : n.includes(k) ? 2 : -1;
+      if (rank >= 0) out.push([rank, c]);
+    });
+    out.sort((a, b) => a[0] - b[0] || (a[1][2] > b[1][2] ? -1 : a[1][2] < b[1][2] ? 1 : 0));
+    return { total: out.length, list: out.slice(0, limit).map((x) => x[1]) };
+  }
+  const clientSub = (c) => [plural(c[1], 'visit'), c[2] ? 'last ' + dateLabel(c[2]) : '', c[3] ? 'usually ' + c[3] : ''].filter(Boolean).join(' · ');
+  // "3 Dec", with the year when it isn't this year
+  const dateLabel = (iso) => new Date(iso + 'T12:00:00').toLocaleDateString('en-GB', Object.assign({ day: 'numeric', month: 'short' }, iso.slice(0, 4) === localToday().slice(0, 4) ? {} : { year: 'numeric' }));
+
+  let clientQuery = '';
+  function renderClients() {
+    $view.innerHTML = '<div class="prod-search cl-search"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/></svg>' +
+      '<input type="search" id="clSearch" dir="auto" placeholder="Search clients" autocomplete="off" value="' + esc(clientQuery) + '"></div><div id="clList"></div>';
+    const input = document.getElementById('clSearch');
+    const draw = (error) => {
+      const box = document.getElementById('clList');
+      if (!box) return;
+      if (!clientList) {
+        box.innerHTML = error ? '<div class="empty">' + esc(error) + '</div>' : skeleton(6);
+        return;
+      }
+      const r = findClients(clientQuery, 50);
+      box.innerHTML = r.list.length
+        ? '<div class="cards">' + r.list.map((c) => '<button type="button" class="card" data-client="' + esc(c[0]) + '"><div class="avatar none">' + esc(initials(c[0])) + '</div>' +
+            '<div class="card-main"><div class="card-name"><bdi>' + esc(c[0]) + '</bdi></div><div class="card-sub">' + esc(clientSub(c)) + '</div></div></button>').join('') + '</div>' +
+          (r.total > r.list.length ? '<p class="hint cl-more">Showing 50 of ' + r.total + '. Type a name to find the others.</p>' : '')
+        : '<div class="empty">No client with this name.</div>';
+      box.querySelectorAll('[data-client]').forEach((b) => { b.onclick = () => { location.hash = '#clients/' + encodeURIComponent(b.dataset.client); }; });
+    };
+    input.oninput = () => { clientQuery = input.value; draw(); };
+    state.clientsLoaded = draw;
+    draw();
+    if (clientsStale()) loadDays(localToday());
+  }
+
+  /**
+   * One client's page: what they usually have, how they pay, what they owe, and every visit.
+   * onClose: after ✕ or a tap outside. onVisit(id): a past visit was tapped.
+   */
+  function showClient(name, onClose, onVisit) {
+    const key = methodKey(name);
+    const wrap = document.createElement('div');
+    wrap.className = 'backdrop';
+    wrap.innerHTML = '<div class="sheet client-page" role="dialog" aria-modal="true" aria-label="Client"></div>';
+    const box = wrap.firstChild;
+    let error = '';
+    wrap.addEventListener('click', (e) => { if (e.target === wrap || e.target.closest('.close-btn')) onClose(); });
+    const draw = () => {
+      const c = clientVisits[key], info = clientInfo(name);
+      const visits = c && c.visits;
+      const first = visits && visits.length ? visits[visits.length - 1].date : '';
+      const usual = (c && c.usual) || (info && info.usual);
+      const method = ((data.ref && data.ref.lastMethods) || {})[key];
+      const fact = (label, value, cls) => value ? '<div class="cl-fact"><span>' + label + '</span><b' + (cls ? ' class="' + cls + '"' : '') + '><bdi>' + esc(value) + '</bdi></b></div>' : '';
+      // the same rule as the Unpaid list
+      const owes = visits ? visits.filter((v) => v.cost > 0 && isUnpaid(v) && (!v.rowNumber || v.rowNumber >= UNPAID_FROM_ROW)).reduce((t, v) => t + Math.max(v.balance, 0), 0) : 0;
+      const at = box.scrollTop;
+      box.innerHTML =
+        '<div class="cl-head"><div><h2><bdi>' + esc((info && info.name) || name) + '</bdi></h2><p>' +
+        (visits || info ? esc(plural(visits ? visits.length : info.visits, 'visit')) + (first ? ' since ' + esc(dateLabel(first)) : '') : '') + '</p></div>' +
+        '<button type="button" class="close-btn" aria-label="Close"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg></button></div>' +
+        '<div class="cl-facts">' + fact('Usual service', usual) + fact('Last paid with', method) +
+        fact('Spent in total', visits && visits.length ? money(visits.reduce((t, v) => t + v.cost, 0)) : '', 'cl-money') + fact('Owes', owes > 0 ? money(owes) : '', 'owes') + '</div>' +
+        (visits
+          ? '<div class="section-title">Visits</div><div class="group cl-visits">' + visits.map((v) => {
+              const unpaid = v.cost > 0 && v.status !== 'Paid';
+              return '<button type="button" class="cl-visit"' + (v.id ? ' data-visit="' + esc(v.id) + '"' : ' disabled') + '>' +
+                '<span class="cl-date">' + esc(v.date ? dateLabel(v.date) : 'No date') + '</span>' +
+                '<span class="cl-what"><b>' + esc(v.services.join(', ') || (v.cost > 0 ? 'No service listed' : 'No service yet')) + '</b>' +
+                (v.products.length ? '<small dir="auto">' + esc(v.products.join(', ')) + '</small>' : '') +
+                (v.notes ? '<small class="cl-note" dir="auto">' + esc(v.notes) + '</small>' : '') + '</span>' +
+                '<span class="cl-amt' + (unpaid ? ' owes' : '') + '">' + (v.cost > 0 ? money(v.cost) : '—') + (unpaid ? '<small>' + money(v.balance) + ' left</small>' : '') + '</span></button>';
+            }).join('') + '</div>'
+          : error ? '<div class="empty">' + esc(error) + '</div>' : skeleton(3));
+      box.scrollTop = at;
+      box.querySelectorAll('[data-visit]').forEach((b) => { b.onclick = () => onVisit(b.dataset.visit); });
+    };
+    $modalRoot.appendChild(wrap);
+    draw();
+    const load = async () => {
+      const gen = editGen;
+      try {
+        const r = await api('client', { name });
+        if (gen !== editGen || saving()) { if (wrap.isConnected) setTimeout(load, 1500); return; }
+        clientVisits[key] = { change: r.change, visits: r.visits, usual: r.usual };
+      } catch (e) { error = oldScript(e); }
+      if (wrap.isConnected) draw();
+    };
+    if (!clientVisits[key] || clientVisits[key].change < sheetChange()) load();
+    return () => wrap.remove();
+  }
+
   function renderUnpaid() {
     const d = data.unpaid;
     if (!d) { $view.innerHTML = skeleton(5); scheduleSync(0); return; }
     const waiting = d.noReceipt || [];
     $view.innerHTML =
       (d.visits.length
-        ? '<p class="list-hint">Swipe a card left when the client pays.</p>' +
+        ? '<p class="list-hint">Swipe a card left when the client pays, right to delete.</p>' +
           '<div class="cards">' + d.visits.map(swipeCardHtml).join('') + '</div>'
         : '<div class="empty">Everyone has paid.</div>') +
       (waiting.length
@@ -848,9 +1104,9 @@
 
   function swipeCardHtml(v) {
     const methods = settingsList('unpaidMethods');
-    if (needsPrice(v) || !(v.balance > 0) || !methods.length) return cardHtml(v, 'unpaid'); // nothing to pay in full yet
-    return '<div class="swipe-wrap" data-sw="' + esc(v.id) + '" data-n="' + methods.length + '"><div class="swipe-acts">' +
-      methodButtons(methods, v.balance) + '</div>' + cardHtml(v, 'unpaid') + '</div>';
+    const canPay = !needsPrice(v) && v.balance > 0; // else there's nothing to pay in full yet
+    return '<div class="swipe-wrap" data-sw="' + esc(v.id) + '" data-n="' + (canPay ? methods.length : 0) + '">' + DELETE_STRIP + '<div class="swipe-acts">' +
+      (canPay ? methodButtons(methods, v.balance) : '') + '</div>' + cardHtml(v, 'unpaid') + '</div>';
   }
 
   const serviceButtons = (services) => services.map((s) => '<button type="button" class="swipe-act svc" data-s="' + esc(s) + '" aria-label="' + esc(s) + ', ' + esc(money(priceOf(s))) + '">' +
@@ -859,17 +1115,17 @@
   const BACK_W = 40;
   const BACK_BTN = '<button type="button" class="swipe-act swipe-back" aria-label="Back to services"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 18l-6-6 6-6"/></svg></button>';
 
-  // Today: every card can also be swiped right, which uncovers this red strip and asks to delete
+  // Today, earlier days and Unpaid: every card can also be swiped right, which uncovers this red strip and asks to delete
   const DELETE_AT = 90; // how far right (px) the card must be let go to ask
   const DELETE_STRIP = '<div class="swipe-del" aria-hidden="true"><span><svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v5M14 11v5"/></svg>Delete</span></div>';
 
   function todayCardHtml(v) {
     const methods = settingsList('todayMethods');
     let n = 0, buttons = '';
-    if (methods.length && !v.services.length) {
+    if (methods.length && !v.services.length && needsPrice(v)) {
       const services = settingsList('todayServices');
       n = services.length; buttons = serviceButtons(services);
-    } else if (methods.length && !needsPrice(v) && v.balance > 0) {
+    } else if (methods.length && !needsPrice(v) && v.balance > 0 && v.status !== 'Paid') { // (old visits can be marked Paid without a payment)
       n = methods.length; buttons = methodButtons(methods, v.balance);
     }
     return '<div class="swipe-wrap" data-sw="' + esc(v.id) + '" data-n="' + n + '">' + DELETE_STRIP +
@@ -982,7 +1238,7 @@
       wrap.innerHTML = '<div class="ask" role="alertdialog" aria-modal="true" aria-labelledby="askTitle" aria-describedby="askText">' +
         '<h2 id="askTitle">Are you sure you want to delete this client permanently?</h2>' +
         '<div id="askText"><p class="ask-who"><bdi>' + esc(v.name) + '</bdi></p>' +
-        '<p>Today\'s visit is deleted from the sheet and can\'t be brought back.</p>' +
+        '<p>' + (v.date === localToday() || !v.date ? 'Today\'s visit' : 'The visit on ' + esc(shortDate(v.date))) + ' is deleted from the sheet and can\'t be brought back.</p>' +
         (paid > 0 ? '<p class="ask-warn">The ' + esc(money(paid)) + ' already paid is deleted too.</p>' : '') +
         (v.receipt ? '<p class="ask-warn">The receipt stays in Finbot and isn\'t cancelled.</p>' : '') + '</div>' +
         '<div class="ask-btns"><button type="button" class="btn secondary" data-back>Go back</button>' +
@@ -1014,7 +1270,7 @@
     const w = wrap && wrap.querySelector('.card');
     if (w) { w.style.transition = ''; w.style.transform = ''; }
     // a Today card that was on its payment step goes back to the services next time
-    if (wrap && wrap.querySelector('.swipe-acts.step2')) setTimeout(() => { if (state.route === 'today' && !sheet.open) renderToday(); }, 260);
+    if (wrap && wrap.querySelector('.swipe-acts.step2')) setTimeout(redrawList, 260);
     swipeOpenId = null;
   }
   // a tap anywhere else closes an open card
@@ -1022,7 +1278,7 @@
 
   function redrawList() {
     if (sheet.open || $modalRoot.children.length) return;
-    if (state.route === 'unpaid') renderUnpaid(); else if (state.route === 'today') renderToday();
+    if (state.route === 'unpaid') renderUnpaid(); else if (state.route === 'today') renderToday(); else if (state.route === 'day') renderDay(state.day);
   }
 
   // the visit as it is now on the phone (the sheet's answer may have replaced the object since)
@@ -1222,12 +1478,14 @@
   $eye.onclick = () => { const on = !document.body.classList.contains('hide-totals'); store.set('bbl.hideTotals', on); applyHideTotals(on); };
 
   // the top bar names the screen you're on (the BL mark stays as the brand)
-  const SCREENS = { today: 'Today', unpaid: 'Unpaid', prices: 'Prices', report: 'Report', settings: 'Settings' };
-  function setScreenTitle(name) {
-    document.getElementById('screenTitle').textContent = SCREENS[name] || 'Beauty by Limor';
+  const SCREENS = { today: 'Today', unpaid: 'Unpaid', prices: 'Prices', report: 'Report', settings: 'Settings', clients: 'Clients' };
+  function setScreenTitle(under) {
+    const name = under.split('/')[0], day = name === 'day' ? under.slice(4) : '';
+    document.getElementById('screenTitle').textContent = day ? dayTitle(day) : SCREENS[name] || 'Beauty by Limor';
     document.getElementById('screenSub').textContent = name === 'today'
-      ? new Date().toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long' }) : '';
-    $eye.hidden = name !== 'today'; // the totals only live on Today
+      ? new Date().toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long' })
+      : day ? new Date(day + 'T12:00:00').toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric' }) : '';
+    $eye.hidden = !['today', 'day', 'clients'].includes(name); // only screens with totals
     setTopbarHeight();
   }
 
@@ -1694,7 +1952,9 @@
     // (a visit with no service or price yet opens on the services instead)
     let mode = startMode || (backTo === 'unpaid' && !isNew && !needsPrice(visit) ? 'pay' : 'edit');
     // the list this visit was opened from, for swiping to the previous / next client
-    const siblings = (backTo === 'unpaid' ? (data.unpaid && data.unpaid.visits) : (data.today && data.today.visits)) || [];
+    const siblings = (backTo === 'unpaid' ? (data.unpaid && data.unpaid.visits)
+      : backTo.indexOf('day/') === 0 ? dayVisits[backTo.slice(4)]
+      : backTo.indexOf('clients') === 0 ? [] : (data.today && data.today.visits)) || [];
     const sibIndex = isNew ? -1 : siblings.findIndex((v) => realId(v.id) === realId(visit.id));
     const prevVisit = sibIndex > 0 ? siblings[sibIndex - 1] : null;
     const nextVisit = sibIndex >= 0 && sibIndex < siblings.length - 1 ? siblings[sibIndex + 1] : null;
@@ -1734,22 +1994,17 @@
           '<button type="button" class="pos-btn" id="nextVisit" aria-label="Next client"' + (nextVisit ? '' : ' disabled') + '><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18l6-6-6-6"/></svg></button>' +
           '</span>'
         : '') +
-      '</div></div>' +
+      '</div><button type="button" class="cl-line hidden" id="clientLine"></button></div>' +
       '<button class="close-btn" id="back" aria-label="Close"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg></button>';
 
     $sheetBody.innerHTML =
+      '<div class="name-sugg hidden" id="nameSugg"></div>' +
       // everything that slides when you swipe sits in .swipe-pane (the Save bar stays put)
       '<div class="swipe-pane">' +
       '<div class="group quick-pay" id="quickPay"></div>' +
       '<div id="editArea">' +
       SERVICES_FIRST +
       EXTRAS_HTML +
-
-      (!isNew
-        ? '<div class="section-title">Remove</div><div class="stack">' +
-          '<button class="btn danger" id="removeClient">Remove client (empty this row)</button>' +
-          '<button class="btn secondary" id="deleteVisit" style="color:var(--red)">Delete row permanently</button></div>'
-        : '') +
       '</div></div>';
     $sheetFoot.innerHTML = '<div class="cost" id="liveCost"></div><button class="btn" id="saveBtn">Save</button>' +
       '<button class="btn" id="qpSave">Save payment</button>';
@@ -1801,14 +2056,49 @@
       box.querySelectorAll('input').forEach((i) => { i.oninput = update; });
     }
 
+    // ── names already in the sheet: suggested while typing, and a line that opens the client's history ──
+    function drawClientLine() {
+      const c = clientInfo(draft.name), line = $('#clientLine');
+      show(line, !!c);
+      if (c) line.innerHTML = '<span>' + esc([plural(c.visits, 'visit'), c.usual ? 'usually ' + c.usual : ''].filter(Boolean).join(' · ')) + '</span><b>History ›</b>';
+    }
+    function drawSuggestions(on) {
+      const box = $('#nameSugg'), q = methodKey(draft.name);
+      const list = on && q ? findClients(q, 6).list : [];
+      const done = !list.length || (list.length === 1 && list[0][0] === draft.name.trim());
+      show(box, !done);
+      box.innerHTML = done ? '' : list.map((c) => '<button type="button" data-name="' + esc(c[0]) + '"><b><bdi>' + esc(c[0]) + '</bdi></b><small>' + esc(clientSub(c)) + '</small></button>').join('');
+      box.querySelectorAll('button').forEach((b) => {
+        b.onclick = () => {
+          $('#fName').value = b.dataset.name;
+          $('#fName').blur(); // the keyboard goes away, so the services show
+          update(); drawSuggestions(false); fitPopup();
+        };
+      });
+      fitPopup();
+    }
+
+    // A visit from an earlier day keeps the price it was charged, as long as nothing that sets the
+    // price is changed (same rule as samePricing_ in Code.gs): prices may have gone up since.
+    function priceKept() {
+      if (isNew || !visit.date || visit.date >= localToday()) return false;
+      const s = draft.services, list = (a) => a.slice().sort().join('|');
+      const amounts = (a) => s.filter((x) => Number((a || {})[x]) > 0).sort().map((x) => x + ':' + Number(a[x])).join('|');
+      return list(s) === list(visit.services) && list(s.includes('Products') ? draft.products : []) === list(visit.products) &&
+        amounts(draft.amounts) === amounts(visit.amounts) && (Number(draft.discount) || 0) === (Number(visit.discount) || 0) &&
+        (!s.includes('Fix') || (Number(draft.fixes) || 1) === (Number(visit.fixes) || 1));
+    }
+    const draftCost = () => priceKept() ? visit.cost : draft.services.length ? calcCost(draft) : 0;
+
     function update() {
       readInputs();
+      drawClientLine();
       const s = draft.services;
       show($('#wProducts'), s.includes('Products'));
       drawAmounts();
       show($('#wFixes'), s.includes('Fix'));
       show($('#wDiscount'), s.length > 0);
-      if (mode === 'edit') $('#liveCost').textContent = s.length ? money(calcCost(draft)) : '—';
+      if (mode === 'edit') $('#liveCost').textContent = s.length || draftCost() > 0 ? money(draftCost()) : '—';
       drawPayments();
       previewTotal();
       fitPopup();
@@ -1967,7 +2257,7 @@
         const saved = data.today.visits.find((v) => realId(v.id) === realId(visit.id));
         if (saved) { total -= saved.cost; count -= 1; }
         if (draft.date === today && (draft.name.trim() || draft.services.length)) {
-          total += draft.services.length ? calcCost(draft) : 0;
+          total += draftCost();
           count += 1;
         }
       }
@@ -1976,15 +2266,16 @@
 
     // cost to use for the balance: live (unsaved edits) or the stored cost (unchanged visit)
     function currentCost() {
-      if (isNew || dirty()) return draft.services.length ? calcCost(draft) : 0;
+      if (isNew || dirty()) return draftCost();
       return visit.cost;
     }
 
     function drawPayments() {
       const g = $('#payGroup');
       const preview = finishVisit(Object.assign({}, visit, {
-        cost: currentCost(), costBlank: draft.services.length === 0, payments: visit.payments
+        cost: currentCost(), costBlank: draft.services.length === 0 && !(currentCost() > 0), payments: visit.payments
       }));
+      if (preview.status === 'Paid') preview.balance = Math.min(preview.balance, 0); // marked Paid without a payment (older visits)
       g.innerHTML =
         '<div class="pay-head"><span class="flabel">Payments</span>' +
         '<span class="pill ' + statusClass(preview.status) + '">' + preview.status + '</span></div>' +
@@ -2030,6 +2321,7 @@
       readInputs();
       const s = draft.services;
       const oldProducts = isNew ? [] : visit.products;
+      const kept = priceKept();
       const updated = finishVisit(Object.assign({}, visit, {
         name: draft.name.trim(), date: draft.date || localToday(),
         services: s.slice(),
@@ -2040,6 +2332,7 @@
         notes: draft.notes, isNew: false,
         payments: visit.payments.slice()
       }), true);
+      if (kept) finishVisit(Object.assign(updated, { cost: visit.cost, costBlank: visit.costBlank }));
       adjustStockLocal(oldProducts, updated.products);
       upsertLocal(updated);
       const visitKey = updated.id;
@@ -2053,7 +2346,7 @@
             idMap[visitKey] = sv.id;
             // if this visit is open on screen, quietly switch the address to the real id
             if (location.hash.indexOf('#visit/' + encodeURIComponent(visitKey)) === 0) {
-              history.replaceState(null, '', '#visit/' + encodeURIComponent(sv.id) + '?from=' + backTo);
+              history.replaceState(null, '', visitHash(sv.id, backTo));
             }
           }
           if (!morePending) applyToOpenForm(sv, visitKey);
@@ -2064,12 +2357,12 @@
 
     /** After saving visit + payment together, show the saved form (instant, no reload). */
     function showSaved(v) {
-      history.replaceState(null, '', '#visit/' + encodeURIComponent(v.id) + '?from=' + backTo);
+      history.replaceState(null, '', visitHash(v.id, backTo));
       drawVisitForm(v, backTo, mode);
     }
 
     function paymentSheet(p, suggested) {
-      let method = p ? p.method : usualMethod(visit);
+      let method = p ? p.method : usualMethod({ name: draft.name, payments: visit.payments });
       openSheet(
         '<h2>' + (p ? 'Edit payment' : 'Add payment') + '</h2>' +
         (isNew || dirty() ? '<p>The visit is saved together with the payment.</p>' : '') +
@@ -2156,6 +2449,27 @@
       };
     });
     ['#fFixes', '#fDiscount', '#fName', '#fDate', '#fNotes'].forEach((s) => { $(s).oninput = update; });
+    $('#fName').addEventListener('input', () => drawSuggestions(true));
+    $('#fName').onkeydown = (e) => { if (e.key === 'Enter') { drawSuggestions(false); $('#fName').blur(); } };
+    // moving on to another box: the name is as typed, so the suggestions go away
+    $sheetBody.onfocusin = (e) => { if (e.target.matches('input, textarea')) drawSuggestions(false); };
+    $('#clientLine').onclick = () => {
+      $('#fName').blur();
+      const c = clientInfo(draft.name);
+      if (!c) return;
+      // an extra step in the phone's history, so its back button closes the page and keeps the form
+      history.pushState(null, '', location.href);
+      let hide = null;
+      const onPop = () => { window.removeEventListener('popstate', onPop); hide(); };
+      window.addEventListener('popstate', onPop);
+      hide = showClient(c.name, () => history.back(), async (id) => {
+        if (realId(id) === realId(visit.id)) { history.back(); return; }
+        if (dirty() && !(await confirmSheet('Discard changes?', 'Your changes to this visit have not been saved.', 'Discard', true))) return;
+        window.removeEventListener('popstate', onPop);
+        location.replace(visitHash(id, 'clients/' + encodeURIComponent(c.name)));
+      });
+    };
+    state.clientsLoaded = () => { if (state.form === formToken) drawClientLine(); };
     $('#fProdSearch').oninput = drawProducts;
 
     $('#saveBtn').onclick = () => {
@@ -2165,24 +2479,6 @@
       if (isNew) showSaved(updated); // stay, so a payment can still be added
       else location.hash = '#' + backTo;
     };
-
-    if (!isNew) {
-      $('#removeClient').onclick = async () => {
-        if (!(await confirmSheet('Remove ' + (visit.name || 'this client') + '?', 'The row is emptied (name, services, notes, cost) so it can be reused. Payments stay in the Payments sheet.', 'Remove client', true))) return;
-        const key = visit.id;
-        adjustStockLocal(visit.products, []);
-        removeLocal(key);
-        enqueue({ action: 'removeClient', label: 'Removing ' + visit.name, visitKey: key, payload: () => ({ id: realId(key) }) });
-        toast('Client removed');
-        location.hash = '#' + backTo;
-      };
-      $('#deleteVisit').onclick = async () => {
-        if (!(await confirmSheet('Delete this row permanently?', 'The visit and its payments are deleted from the sheet. This cannot be undone from the app.', 'Delete permanently', true))) return;
-        deleteVisitNow(visit);
-        toast('Deleted');
-        location.hash = '#' + backTo;
-      };
-    }
 
     const formToken = { visitKey: visit.id, apply: applyServerVisit };
     state.form = formToken;
@@ -2263,7 +2559,7 @@
 
     function showSibling(target, dir) {
       state.morphId = target.id; // going back lands on this client's card
-      history.replaceState(null, '', '#visit/' + encodeURIComponent(target.id) + '?from=' + backTo);
+      history.replaceState(null, '', visitHash(target.id, backTo));
       drawVisitForm(JSON.parse(JSON.stringify(target)), backTo, mode);
       if (reduceMotion) return;
       const W = $sheetBody.offsetWidth;
@@ -2349,6 +2645,7 @@
     '<div class="drawer-catch"></div>' +
     '<nav class="drawer" id="drawer" aria-label="Menu">' +
     '<img src="icons/logo-full.svg" alt="Beauty by Limor" class="drawer-logo">' +
+    '<a href="#clients" data-tab="clients">' + DI('<circle cx="9" cy="8" r="4"/><path d="M2 21c0-4 3-6.5 7-6.5s7 2.5 7 6.5"/><path d="M16 4.3a4 4 0 0 1 0 7.4M18.5 15c2.2.9 3.5 3 3.5 6"/>') + '<span>Clients</span></a>' +
     '<a href="#prices" data-tab="prices">' + DI('<path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/>') + '<span>Prices</span></a>' +
     '<a href="#report" data-tab="report">' + DI('<path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/>') + '<span>Report</span></a>' +
     '<a href="#settings" data-tab="settings">' + DI('<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/>') + '<span>Settings</span></a>' +
@@ -2393,7 +2690,7 @@
       if (store.get(KEY_STORAGE) && !data) {
         // signed in but no data on this phone yet
         $view.innerHTML = skeleton(4);
-        api('sync').then((d) => { data = { ref: d.ref, today: d.today, unpaid: d.unpaid, change: d.change, syncedAt: Date.now() }; persist(); route(); })
+        api('sync').then((d) => { data = { ref: d.ref, today: d.today, unpaid: d.unpaid, change: d.change, syncedAt: Date.now() }; persist(); route(); lookAhead(); })
           .catch((e) => { $view.innerHTML = '<div class="empty">' + esc(e.message) + '<br><br><button class="btn small" onclick="location.reload()">Try again</button></div>'; });
         return;
       }
@@ -2409,13 +2706,17 @@
     const from = new URLSearchParams(query || '').get('from');
     const parts = path.split('/');
     const name = parts[0];
-    if (!['today', 'unpaid', 'prices', 'report', 'settings', 'visit', 'new'].includes(name)) { location.hash = '#today'; return; }
+    if (!['today', 'unpaid', 'prices', 'report', 'settings', 'visit', 'new', 'day', 'clients'].includes(name)) { location.hash = '#today'; return; }
+    const isDay = (d) => /^\d{4}-\d{2}-\d{2}$/.test(d || '') && !isNaN(new Date(d + 'T12:00:00')) && d < localToday();
+    if (name === 'day' && !isDay(parts[1])) { location.replace('#today'); return; }
     const isSheet = name === 'visit' || name === 'new';
-    const under = isSheet ? (name === 'new' ? 'today' : (from === 'unpaid' ? 'unpaid' : 'today')) : name;
+    const under = isSheet ? (name === 'new' ? 'today' : (from && (from === 'unpaid' || from.indexOf('clients') === 0 || (from.indexOf('day/') === 0 && isDay(from.slice(4)))) ? from : 'today')) : name === 'day' ? path : name;
     state.route = name;
     state.form = null;
     state.formPreview = null;
-    document.querySelectorAll('.tabbar a, .drawer a').forEach((a) => a.classList.toggle('active', a.dataset.tab === under));
+    state.clientsLoaded = null;
+    state.day = name === 'day' ? parts[1] : null;
+    document.querySelectorAll('.tabbar a, .drawer a').forEach((a) => a.classList.toggle('active', a.dataset.tab === under.split('/')[0].replace(/^day$/, 'today')));
     closeDrawer();
     setScreenTitle(under);
     $modalRoot.innerHTML = '';
@@ -2423,23 +2724,30 @@
     if (!isSheet) {
       if (sheet.open) hideSheet(sheet.dragOffset); else window.scrollTo(0, 0);
       sheet.dragOffset = 0;
-      state.underlay = name;
+      state.underlay = under;
       if (name === 'today') renderToday();
       else if (name === 'unpaid') renderUnpaid();
       else if (name === 'report') renderReport(parts[1]);
       else if (name === 'settings') renderSettings();
+      else if (name === 'day') renderDay(state.day);
+      else if (name === 'clients') {
+        renderClients();
+        const who = decodeURIComponent(path.slice(8));
+        if (who) showClient(who, () => { location.hash = '#clients'; }, (id) => { location.hash = visitHash(id, path); });
+      }
       else renderPrices();
     } else {
       // the list stays where it is; only draw it if it isn't the one on screen
       if (state.underlay !== under || !$view.querySelector('.summary')) {
         state.underlay = under;
-        if (under === 'unpaid') renderUnpaid(); else renderToday();
+        drawUnder(under);
       }
+      if (clientsStale()) loadDays(localToday()); // names for the suggestions
       renderVisit(name === 'new' ? null : decodeURIComponent(parts[1] || ''), under);
     }
 
     // quietly refresh in the background when the data is getting old
-    if (['today', 'unpaid', 'prices'].includes(name) && Date.now() - (data.syncedAt || 0) > STALE_MS) scheduleSync(0);
+    if (['today', 'unpaid', 'prices', 'day', 'clients'].includes(name) && Date.now() - (data.syncedAt || 0) > STALE_MS) scheduleSync(0);
   }
 
   $refresh.onclick = () => { if (data) sync(true); };
@@ -2455,7 +2763,7 @@
     // new version as soon as it is safe — now if nothing is open or being saved, else when the app is put away.
     let hadController = !!navigator.serviceWorker.controller, updateReady = false;
     const safeToReload = () => !queue.length && !queueRunning && !stockWaiting() && !$modalRoot.children.length && !state.form && !sheet.open &&
-      ['today', 'unpaid', 'prices', 'report', 'settings'].includes(state.route);
+      ['today', 'unpaid', 'prices', 'report', 'settings', 'day', 'clients'].includes(state.route);
     navigator.serviceWorker.addEventListener('controllerchange', () => {
       if (!hadController) { hadController = true; return; } // first install, nothing to update
       updateReady = true;
