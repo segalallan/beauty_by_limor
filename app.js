@@ -153,6 +153,7 @@
   const dayVisits = {};     // "yyyy-MM-dd" → that day's visits (never today: that's data.today)
   let daysChange = -1;      // the sheet's change number the days above belong to
   const clientVisits = {};  // client key → { change, visits (newest first) }
+  const monthVisits = {};   // "yyyy-MM" → { change, visits }: who is behind each line of the report
   let clientList = store.get(CLIENTS_STORAGE); // { change, list: [[name, visits, last visit, usual service]] }
   const LOOKBACK_DAYS = 14; // days fetched at once, so stepping back is instant
   const shiftDay = (iso, n) => {
@@ -168,7 +169,7 @@
 
   function findLookedUp(id) {
     for (const list of Object.values(dayVisits)) { const v = list.find((x) => x.id === id); if (v) return v; }
-    for (const c of Object.values(clientVisits)) { const v = c.visits.find((x) => x.id === id); if (v) return v; }
+    for (const c of Object.values(clientVisits).concat(Object.values(monthVisits))) { const v = c.visits.find((x) => x.id === id); if (v) return v; }
     return null;
   }
 
@@ -176,8 +177,10 @@
   function updateLookedUp(ids, prev, next) {
     const keep = (x) => !ids.includes(x.id);
     Object.keys(dayVisits).forEach((d) => { dayVisits[d] = dayVisits[d].filter(keep); });
-    Object.values(clientVisits).forEach((c) => { c.visits = c.visits.filter(keep); });
+    Object.values(clientVisits).concat(Object.values(monthVisits)).forEach((c) => { c.visits = c.visits.filter(keep); });
     if (next && next.name) {
+      const month = monthVisits[(next.date || '').slice(0, 7)];
+      if (month) month.visits.push(next);
       const day = next.date !== localToday() && dayVisits[next.date];
       if (day) { day.push(next); day.sort((a, b) => (a.rowNumber || 1e9) - (b.rowNumber || 1e9)); }
       const c = clientVisits[methodKey(next.name)];
@@ -199,7 +202,7 @@
   function lookedUpIsCurrent(before, now) {
     if (daysChange === before) daysChange = now;
     if (clientList && clientList.change === before) { clientList.change = now; store.set(CLIENTS_STORAGE, clientList); }
-    Object.values(clientVisits).forEach((c) => { if (c.change === before) c.change = now; });
+    Object.values(clientVisits).concat(Object.values(monthVisits)).forEach((c) => { if (c.change === before) c.change = now; });
   }
 
   const saving = () => !!(queue.length || queueRunning);
@@ -588,7 +591,7 @@
     store.del(DATA_STORAGE);
     store.del(CLIENTS_STORAGE);
     data = null; clientList = null;
-    [dayVisits, clientVisits].forEach((m) => Object.keys(m).forEach((k) => { delete m[k]; }));
+    [dayVisits, clientVisits, monthVisits].forEach((m) => Object.keys(m).forEach((k) => { delete m[k]; }));
     renderLogin();
   }
 
@@ -676,7 +679,7 @@
       '</button>';
   }
 
-  // a visit's address; `from` is the screen to go back to: today, unpaid, day/2026-12-24, clients/<name>
+  // a visit's address; `from` is the screen to go back to: today, unpaid, day/2026-12-24, clients/<name>, report/2026-12/…
   const visitHash = (id, from) => '#visit/' + encodeURIComponent(id) + '?from=' + encodeURIComponent(from);
 
   function bindCards(from) {
@@ -734,7 +737,7 @@
   function placeStrip() {
     if (!sheet.open) return;
     const topbarBottom = document.querySelector('.topbar').getBoundingClientRect().bottom;
-    const total = $view.querySelector('.summary');
+    const total = $view.querySelector('.summary:not(.rep-hero)');
     const top = Math.round(total ? Math.max(total.getBoundingClientRect().bottom + 8, topbarBottom) : topbarBottom);
     $sheetLayer.style.setProperty('--sheet-top', Math.min(top, window.innerHeight * 0.4) + 'px');
   }
@@ -743,6 +746,7 @@
     if (under === 'unpaid') renderUnpaid();
     else if (under.indexOf('day/') === 0) renderDay(under.slice(4));
     else if (under.indexOf('clients') === 0) renderClients();
+    else if (under.indexOf('report/') === 0) renderReport(under.split('/')[1]);
     else renderToday();
   }
 
@@ -1505,23 +1509,32 @@
     const cached = reports[month];
     if (cached) drawReport(cached.data); else $view.innerHTML = reportNav(month) + skeleton(5);
     bindReportNav(month);
-    if (!cached || Date.now() - cached.at > REPORT_FRESH_MS) loadReport(month, !cached);
+    if (!cached || cached.change !== sheetChange() || Date.now() - cached.at > REPORT_FRESH_MS) loadReport(month, !cached);
+    else if (monthStale(month)) loadMonth(month);
   }
+  const onReport = (month) => state.route === 'report' && currentReportMonth() === month;
 
   function loadReport(month, showErrors) {
     if (reportLoading[month]) return;
     reportLoading[month] = true;
+    const again = () => setTimeout(() => { if (onReport(month)) loadReport(month, showErrors); }, 1000);
+    if (saving()) { delete reportLoading[month]; again(); return; } // wait for the save, so the report includes it
+    const gen = editGen, change = sheetChange();
     api('report', { month })
       .then((r) => {
-        reports[month] = { at: Date.now(), data: r };
+        if (gen !== editGen) { again(); return; } // from before a save made meanwhile
+        reports[month] = { at: Date.now(), change, data: r };
         // keep the 12 most recently opened months on the phone
         const keep = Object.keys(reports).sort((a, b) => reports[b].at - reports[a].at).slice(0, 12);
         Object.keys(reports).forEach((k) => { if (!keep.includes(k)) delete reports[k]; });
         store.set(REPORT_STORAGE, reports);
-        if (state.route === 'report' && currentReportMonth() === month) { drawReport(r); bindReportNav(month); }
+        if (onReport(month)) {
+          drawReport(r); bindReportNav(month);
+          if (monthStale(month)) loadMonth(month); // the clients behind each line, ready before a tap
+        }
       })
       .catch((e) => {
-        if (!showErrors || state.route !== 'report' || currentReportMonth() !== month) return;
+        if (!showErrors || !onReport(month)) return;
         $view.innerHTML = reportNav(month) + '<div class="empty">' + esc(e.message) + '<br><br><button class="btn small" id="repRetry">Try again</button></div>';
         bindReportNav(month);
         document.getElementById('repRetry').onclick = () => renderReport(month);
@@ -1553,11 +1566,123 @@
     };
   }
 
+  // ── the clients behind a line of "How it was paid" or "By service" ──
+  const monthLoading = {};
+  let monthError = '';
+  const monthStale = (month) => !monthVisits[month] || monthVisits[month].change < sheetChange();
+  async function loadMonth(month) {
+    if (monthLoading[month]) return;
+    monthLoading[month] = true;
+    monthError = '';
+    const gen = editGen;
+    let again = false;
+    try {
+      const r = await api('days', { from: month + '-01', to: shiftDay(shiftMonth(month, 1) + '-01', -1) });
+      if (gen !== editGen || saving()) again = true; // from before a save made meanwhile
+      else {
+        monthVisits[month] = { change: r.change, visits: [].concat(...Object.keys(r.days).sort().map((d) => r.days[d])) };
+        // the totals on the page are older than these visits: get them again
+        const rep = reports[month];
+        if (rep && Math.abs(rep.data.total - monthVisits[month].visits.reduce((t, v) => t + v.cost, 0)) > 0.01) loadReport(month);
+      }
+    } catch (e) { monthError = oldScript(e); } finally { delete monthLoading[month]; }
+    if (again) setTimeout(() => { if (onReport(month)) loadMonth(month); }, 1500);
+    else if (state.monthLoaded) state.monthLoaded();
+  }
+
+  /**
+   * What one visit adds to one line of the report: { amount, what } or null when it isn't part of it.
+   * Keep in sync with monthlyReport_ in Code.gs, so the clients add up to the line that was tapped.
+   */
+  function reportShare(v, kind, name) {
+    const priceOf = {}, prodPrice = {};
+    data.ref.prices.forEach((p) => { priceOf[p.service] = Number(p.price) || 0; });
+    data.ref.products.forEach((p) => { prodPrice[p.name] = Number(p.price) || 0; });
+    const paid = v.payments.reduce((t, p) => t + (Number(p.amount) || 0), 0);
+    const noEntry = v.status === 'Paid' && !v.payments.length;
+    const serviceAmount = (s) => s === 'Fix' ? (Number(v.fixes) || 0) * (priceOf.Fix || 0)
+      : isAmountService(s) ? Number((v.amounts || {})[s]) || 0 : priceOf[s];
+    const productsAmount = () => v.products.reduce((t, n) => t + (prodPrice[n] || 0), 0);
+    const discount = v.services.length ? Number(v.discount) || 0 : 0;
+    const services = v.services.filter((s) => s !== 'Products' || !v.products.length).concat(v.products).join(', ');
+    if (kind === 'paid') {
+      const list = v.payments.filter((p) => (p.method || 'Other') === name);
+      if (!list.length) return null;
+      const later = [...new Set(list.map((p) => p.date).filter((d) => d && d !== v.date))];
+      return { amount: list.reduce((t, p) => t + (Number(p.amount) || 0), 0), what: services, note: later.length ? 'paid ' + later.map(dateLabel).join(', ') : '' };
+    }
+    if (kind === 'unrecorded') return noEntry && v.cost ? { amount: v.cost, what: services } : null;
+    if (kind === 'owed') return !noEntry && v.cost - paid > 0 ? { amount: v.cost - paid, what: services, note: paid ? money(paid) + ' already paid' : '' } : null;
+    if (kind === 'service') return v.services.includes(name) && priceOf[name] !== undefined ? { amount: serviceAmount(name), what: name === 'Fix' ? (Number(v.fixes) || 0) + (Number(v.fixes) === 1 ? ' fix' : ' fixes') : '' } : null;
+    if (kind === 'products') return v.products.length ? { amount: productsAmount(), what: v.products.join(', ') } : null;
+    if (kind === 'discounts') return discount ? { amount: -discount, what: services } : null;
+    if (kind === 'changes') {
+      const today = v.services.filter((s) => s !== 'Products' && priceOf[s] !== undefined).reduce((t, s) => t + serviceAmount(s), 0) - discount + productsAmount();
+      return Math.abs(v.cost - today) > 0.005 ? { amount: v.cost - today, what: services, note: 'charged ' + money(v.cost) + ', now ' + money(today) } : null;
+    }
+    return null;
+  }
+  const REPORT_LINES = { unrecorded: 'Not recorded', owed: 'Still owed', products: 'Products', discounts: 'Discounts', changes: 'Price changes' };
+  const reportHash = (month, kind, name, client) => '#report/' + [month, kind, name || '-'].concat(client ? [client] : []).map(encodeURIComponent).join('/');
+
+  let lineScroll = { at: '', top: 0 }; // the list stays where it was after looking at one of its clients
+  /** The clients of one line, one row each, most money first. A tap opens the client's page. */
+  function showReportLine(month, kind, name) {
+    const title = REPORT_LINES[kind] || name, here = reportHash(month, kind, name);
+    const wrap = document.createElement('div');
+    wrap.className = 'backdrop';
+    wrap.innerHTML = '<div class="sheet client-page rep-clients" role="dialog" aria-modal="true" aria-label="' + esc(title) + '"></div>';
+    const box = wrap.firstChild;
+    wrap.addEventListener('click', (e) => { if (e.target === wrap || e.target.closest('.close-btn')) location.hash = '#report/' + month; });
+    const draw = () => {
+      if (!wrap.isConnected) return;
+      const m = monthVisits[month], clients = {};
+      let total = 0, visits = 0;
+      (m ? m.visits : []).forEach((v) => {
+        const x = reportShare(v, kind, name);
+        if (!x) return;
+        const key = methodKey(v.name), c = clients[key] = clients[key] || { name: '', amount: 0, visits: [] };
+        c.name = v.name.trim(); c.amount += x.amount; c.visits.push(Object.assign({ date: v.date }, x));
+        total += x.amount; visits++;
+      });
+      const list = Object.values(clients).sort((a, b) => Math.abs(b.amount) - Math.abs(a.amount) || (a.name < b.name ? -1 : 1));
+      const round = (n) => Math.round(n * 100) / 100;
+      const visitLine = (x) => '<small dir="auto">' + esc([dateLabel(x.date), x.what, x.note].filter(Boolean).join(' · ')) + '</small>';
+      const top = box.scrollTop;
+      box.innerHTML =
+        '<div class="cl-head"><div><h2><bdi>' + esc(title) + '</bdi></h2><p>' + esc(monthLabel(month)) +
+        (m ? ' · ' + esc(plural(list.length, 'client')) + (visits > list.length ? ' · ' + esc(plural(visits, 'visit')) : '') : '') + '</p></div>' +
+        (m ? '<b class="rep-clients-total">' + money(round(total)) + '</b>' : '') +
+        '<button type="button" class="close-btn" aria-label="Close"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg></button></div>' +
+        (m
+          ? list.length
+            ? '<div class="group cl-visits">' + list.map((c) => '<button type="button" class="rep-client" data-client="' + esc(c.name) + '">' +
+                '<span class="cl-what"><b><bdi>' + esc(c.name) + '</bdi></b>' + c.visits.map(visitLine).join('') + '</span>' +
+                '<span class="cl-amt' + (kind === 'owed' ? ' owes' : '') + '">' + money(round(c.amount)) + '</span>' + REP_GO + '</button>').join('') + '</div>'
+            : '<div class="empty">No clients here any more.</div>'
+          : monthError ? '<div class="empty">' + esc(monthError) + '<br><br><button type="button" class="btn small" id="lineRetry">Try again</button></div>' : skeleton(4));
+      box.scrollTop = top;
+      box.querySelectorAll('[data-client]').forEach((b) => {
+        b.onclick = () => { lineScroll = { at: here, top: box.scrollTop }; location.hash = reportHash(month, kind, name, b.dataset.client); };
+      });
+      const retry = box.querySelector('#lineRetry');
+      if (retry) retry.onclick = () => { loadMonth(month); draw(); };
+    };
+    $modalRoot.appendChild(wrap);
+    state.monthLoaded = draw;
+    if (monthStale(month)) loadMonth(month);
+    draw();
+    if (lineScroll.at === here) box.scrollTop = lineScroll.top;
+    lineScroll = { at: '', top: 0 };
+  }
+  const REP_GO = '<svg class="rep-go" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 18l6-6-6-6"/></svg>';
+
   function drawReport(r) {
-    const line = (name, amount, extra, cls) =>
-      '<div class="rep-line' + (cls ? ' ' + cls : '') + '"><span class="rep-name">' + name + '</span>' +
+    // open = [kind, name]: a tap shows the clients behind this line
+    const line = (name, amount, extra, cls, open) =>
+      '<' + (open ? 'button type="button" data-line="' + esc(reportHash(r.month, open[0], open[1])) + '"' : 'div') + ' class="rep-line' + (cls ? ' ' + cls : '') + '"><span class="rep-name">' + name + '</span>' +
       (extra ? '<span class="rep-extra">' + extra + '</span>' : '') +
-      '<span class="rep-amt">' + money(amount) + '</span></div>';
+      '<span class="rep-amt">' + money(amount) + '</span>' + (open ? REP_GO + '</button>' : '</div>');
     const prevName = monthName(r.prev.month + '-01');
     let compare = '';
     if (r.prev.total) {
@@ -1586,14 +1711,14 @@
       '</div>';
 
     html += '<div class="section-title">How it was paid</div><div class="group rep-group">' +
-      r.byMethod.map((m) => line(esc(m.name) + (m.note ? '<small>' + esc(m.note) + '</small>' : ''), m.amount, pct(m.amount, r.total), m.owed ? 'owed' : '')).join('') +
+      r.byMethod.map((m) => line(esc(m.name) + (m.note ? '<small>' + esc(m.note) + '</small>' : ''), m.amount, pct(m.amount, r.total), m.owed ? 'owed' : '', m.owed ? ['owed'] : m.note ? ['unrecorded'] : ['paid', m.name])).join('') +
       '</div>';
 
     html += '<div class="section-title">By service</div><div class="group rep-group">' +
-      r.byService.map((s) => line(esc(s.name), s.amount, '×' + s.count)).join('') +
-      (r.products.count ? line('Products', r.products.total, '×' + r.products.count) : '') +
-      (r.discount ? line('Discounts', -r.discount, '', 'minus') : '') +
-      (Math.abs(r.adjustment) >= 1 ? line('Price changes<small>Charged at older prices than today\'s</small>', r.adjustment, '', 'minus') : '') +
+      r.byService.map((s) => line(esc(s.name), s.amount, '×' + s.count, '', ['service', s.name])).join('') +
+      (r.products.count ? line('Products', r.products.total, '×' + r.products.count, '', ['products']) : '') +
+      (r.discount ? line('Discounts', -r.discount, '', 'minus', ['discounts']) : '') +
+      (Math.abs(r.adjustment) >= 1 ? line('Price changes<small>Charged at older prices than today\'s</small>', r.adjustment, '', 'minus', ['changes']) : '') +
       '</div>';
 
     if (r.products.count) {
@@ -1610,8 +1735,9 @@
         '</div>';
     }
 
-    html += '<p class="hint">Each visit counts in the month of its date. "How it was paid" includes payments made later for this month\'s visits. Services and products are split using today\'s prices.</p>';
+    html += '<p class="hint">Tap a line in "How it was paid" or "By service" to see its clients. Each visit counts in the month of its date. "How it was paid" includes payments made later for this month\'s visits. Services and products are split using today\'s prices.</p>';
     $view.innerHTML = html;
+    $view.querySelectorAll('[data-line]').forEach((b) => { b.onclick = () => { location.hash = b.dataset.line; }; });
   }
 
   // Prices tab: a sliding Services | Products switch at the top
@@ -1954,7 +2080,7 @@
     // the list this visit was opened from, for swiping to the previous / next client
     const siblings = (backTo === 'unpaid' ? (data.unpaid && data.unpaid.visits)
       : backTo.indexOf('day/') === 0 ? dayVisits[backTo.slice(4)]
-      : backTo.indexOf('clients') === 0 ? [] : (data.today && data.today.visits)) || [];
+      : /^(clients|report)/.test(backTo) ? [] : (data.today && data.today.visits)) || [];
     const sibIndex = isNew ? -1 : siblings.findIndex((v) => realId(v.id) === realId(visit.id));
     const prevVisit = sibIndex > 0 ? siblings[sibIndex - 1] : null;
     const nextVisit = sibIndex >= 0 && sibIndex < siblings.length - 1 ? siblings[sibIndex + 1] : null;
@@ -1966,7 +2092,9 @@
       '<div class="field"><span class="flabel">Services</span><div class="chips" id="fServices">' +
       services.map((s) => '<button type="button" class="chip' + (draft.services.includes(s) ? ' on' : '') + '" data-v="' + esc(s) + '">' + esc(s) + '</button>').join('') +
       '</div></div>' +
-      '<div class="field" id="wProducts"><span class="flabel">Products</span><input class="input" id="fProdSearch" placeholder="Search products…" dir="auto" style="margin-bottom:8px"><div class="chips" id="fProducts"></div></div>' +
+      '<div class="field" id="wProducts"><button type="button" class="fold-head" id="prodFold" aria-controls="fProducts"><span class="flabel">Products</span><span class="fold-sum" id="prodSum"></span>' +
+      '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg></button>' +
+      '<input class="input" id="fProdSearch" placeholder="Search products…" dir="auto" style="margin-bottom:8px"><div class="chips" id="fProducts"></div></div>' +
       '<div id="wAmounts"></div>' +
       '<div class="field" id="wFixes"><label for="fFixes">Number of fixes</label><input type="number" inputmode="numeric" id="fFixes" value="' + (draft.fixes || 1) + '"></div>' +
       '</div>';
@@ -2012,10 +2140,16 @@
     const $ = (sel) => document.querySelector(sel); // ids are unique; name/date are in the top bar
     const show = (el, on) => el.classList.toggle('hidden', !on);
 
+    // the list folds away to just the chosen products; a visit that already has products opens folded
+    let prodOpen = !draft.products.length;
     function drawProducts() {
+      const chosen = data.ref.products.filter((p) => draft.products.includes(p.name));
+      $('#prodFold').setAttribute('aria-expanded', prodOpen);
+      $('#prodSum').textContent = chosen.length ? chosen.length + ' chosen · ' + money(chosen.reduce((t, p) => t + (Number(p.price) || 0), 0)) : '';
+      show($('#fProdSearch'), prodOpen);
       const q = $('#fProdSearch').value.trim().toLowerCase();
       const list = data.ref.products
-        .filter((p) => !q || p.name.toLowerCase().includes(q) || (p.english || '').toLowerCase().includes(q) || draft.products.includes(p.name));
+        .filter((p) => !prodOpen ? draft.products.includes(p.name) : !q || p.name.toLowerCase().includes(q) || (p.english || '').toLowerCase().includes(q) || draft.products.includes(p.name));
       // this client's products first, in the order they were picked; the rest keep the sheet's order
       const pickedAt = (p) => { const i = draft.products.indexOf(p.name); return i === -1 ? Infinity : i; };
       list.sort((a, b) => pickedAt(a) - pickedAt(b));
@@ -2023,7 +2157,7 @@
         const on = draft.products.includes(p.name);
         return '<button type="button" class="chip' + (on ? ' on' : '') + (p.quantity <= 0 && !on ? ' out' : '') + '" data-v="' + esc(p.name) + '" dir="ltr">' +
           '<bdi>' + esc(p.name) + '</bdi> · ' + money(p.price) + '<span class="stock">' + p.quantity + ' in stock</span></button>';
-      }).join('') || '<span class="hint">No products match.</span>';
+      }).join('') || '<span class="hint">' + (prodOpen ? 'No products match.' : 'None chosen yet.') + '</span>';
       $('#fProducts').querySelectorAll('.chip').forEach((c) => {
         c.onclick = () => {
           const v = c.dataset.v;
@@ -2471,6 +2605,15 @@
     };
     state.clientsLoaded = () => { if (state.form === formToken) drawClientLine(); };
     $('#fProdSearch').oninput = drawProducts;
+    $('#prodFold').onclick = () => {
+      prodOpen = !prodOpen;
+      if (!prodOpen) { $('#fProdSearch').value = ''; $('#fProdSearch').blur(); }
+      drawProducts(); fitPopup();
+      // folded from far down the list: bring the Products box back into view
+      const above = $sheetBody.getBoundingClientRect().top - $('#wProducts').getBoundingClientRect().top;
+      if (!prodOpen && above > 0) $sheetBody.scrollTop -= above;
+      markMore();
+    };
 
     $('#saveBtn').onclick = () => {
       if (!validate()) return;
@@ -2710,11 +2853,12 @@
     const isDay = (d) => /^\d{4}-\d{2}-\d{2}$/.test(d || '') && !isNaN(new Date(d + 'T12:00:00')) && d < localToday();
     if (name === 'day' && !isDay(parts[1])) { location.replace('#today'); return; }
     const isSheet = name === 'visit' || name === 'new';
-    const under = isSheet ? (name === 'new' ? 'today' : (from && (from === 'unpaid' || from.indexOf('clients') === 0 || (from.indexOf('day/') === 0 && isDay(from.slice(4)))) ? from : 'today')) : name === 'day' ? path : name;
+    const under = isSheet ? (name === 'new' ? 'today' : (from && (from === 'unpaid' || from.indexOf('clients') === 0 || from.indexOf('report/') === 0 || (from.indexOf('day/') === 0 && isDay(from.slice(4)))) ? from : 'today')) : name === 'day' ? path : name;
     state.route = name;
     state.form = null;
     state.formPreview = null;
     state.clientsLoaded = null;
+    state.monthLoaded = null;
     state.day = name === 'day' ? parts[1] : null;
     document.querySelectorAll('.tabbar a, .drawer a').forEach((a) => a.classList.toggle('active', a.dataset.tab === under.split('/')[0].replace(/^day$/, 'today')));
     closeDrawer();
@@ -2722,12 +2866,18 @@
     $modalRoot.innerHTML = '';
 
     if (!isSheet) {
-      if (sheet.open) hideSheet(sheet.dragOffset); else window.scrollTo(0, 0);
+      if (sheet.open) hideSheet(sheet.dragOffset); else if (!(name === 'report' && state.underlay === 'report' && $view.dataset.month === currentReportMonth())) window.scrollTo(0, 0); // opening a line keeps the page where it is
+      $view.dataset.month = name === 'report' ? currentReportMonth() : '';
       sheet.dragOffset = 0;
       state.underlay = under;
       if (name === 'today') renderToday();
       else if (name === 'unpaid') renderUnpaid();
-      else if (name === 'report') renderReport(parts[1]);
+      else if (name === 'report') {
+        renderReport(parts[1]);
+        const [, , kind, line, client] = parts.map(decodeURIComponent), month = currentReportMonth();
+        if (client) showClient(client, () => { location.hash = reportHash(month, kind, line); }, (id) => { location.hash = visitHash(id, path); });
+        else if (REPORT_LINES[kind] || (line && (kind === 'paid' || kind === 'service'))) showReportLine(month, kind, line);
+      }
       else if (name === 'settings') renderSettings();
       else if (name === 'day') renderDay(state.day);
       else if (name === 'clients') {
