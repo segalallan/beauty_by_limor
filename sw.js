@@ -3,10 +3,14 @@
 // background and the copy updated, so a new upload shows up the next time the app is opened
 // (the app reloads itself into it as soon as nothing is open or being saved).
 // Data from Google (the API) is never cached here.
-const CACHE = 'beauty-shell-v46';
+const CACHE = 'beauty-shell-v47';
 const SHELL = [
-  './', './index.html', './styles.css', './app.js', './config.js', './manifest.webmanifest',
+  './', './index.html', './styles.css', './config.js', './manifest.webmanifest',
   './icons/icon-192.png', './icons/icon-512.png', './icons/apple-touch-icon.png', './icons/logo-mark.svg', './icons/logo-full.svg',
+  // the app, one file per screen (same list as index.html)
+  './js/core.js', './js/data.js', './js/celebrate.js', './js/saving.js', './js/login.js', './js/cards.js', './js/visit-sheet.js',
+  './js/today.js', './js/clients.js', './js/unpaid.js', './js/swipe.js', './js/settings.js', './js/payment-methods.js', './js/menu.js',
+  './js/report.js', './js/prices.js', './js/visit-form.js', './js/notifications.js', './js/start.js',
   // the Assistant font (Hebrew + English), so it also shows offline
   ...[400, 600, 700, 800].flatMap((w) => ['./fonts/assistant-hebrew-' + w + '-normal.woff2', './fonts/assistant-latin-' + w + '-normal.woff2'])
 ];
